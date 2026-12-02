@@ -11,6 +11,7 @@ struct IconCollectionView<MenuContent: View, EmptyMenu: View>: NSViewRepresentab
     var iconMetrics: IconViewMetrics
     var currentFolder: ItemRef?
     var dragState: FileDragState
+    var gitSnapshot: GitRepoSnapshot? = nil
     var isTypeAheadActive: Bool = false
     var scrollToItemRequest: (token: UUID, item: ItemRef)? = nil
     var onOpen: (FileEntry) -> Void
@@ -81,6 +82,7 @@ struct IconCollectionView<MenuContent: View, EmptyMenu: View>: NSViewRepresentab
         scroll.documentView = collection
         coordinator.collectionView = collection
         coordinator.applyMetrics()
+        coordinator.syncGitSnapshot(gitSnapshot)
         coordinator.reload(entries: entries, preserveSelection: false)
         FileIcon.prefetch(items: entries.map(\.id), size: iconMetrics.iconPoints)
         collection.registerForDraggedTypes([.fileURL])
@@ -99,6 +101,7 @@ struct IconCollectionView<MenuContent: View, EmptyMenu: View>: NSViewRepresentab
         }
         coordinator.applyMetrics()
         coordinator.syncEntries(entries)
+        coordinator.syncGitSnapshot(gitSnapshot)
         coordinator.syncSelection(selection)
         coordinator.syncRename(renamingItem: renamingItem, draft: renameDraft)
         if let request = scrollToItemRequest {
@@ -128,6 +131,7 @@ final class IconCollectionCoordinator: NSObject, NSCollectionViewDataSource, NSC
     private var setRenameDraft: ((String) -> Void) = { _ in }
     private var iconMetrics = IconViewMetrics(iconPoints: IconViewMetrics.default)
     private var dragState: FileDragState?
+    private var gitSnapshot: GitRepoSnapshot?
     private var onOpen: ((FileEntry) -> Void)?
     private var onRequestRename: ((FileEntry) -> Void)?
     private var onCommitRename: (() -> Void)?
@@ -227,6 +231,20 @@ final class IconCollectionCoordinator: NSObject, NSCollectionViewDataSource, NSC
         applySelectionIndexPaths(selection)
     }
 
+    func syncGitSnapshot(_ next: GitRepoSnapshot?) {
+        guard gitSnapshot != next else { return }
+        gitSnapshot = next
+        guard let collectionView else { return }
+        for indexPath in collectionView.indexPathsForVisibleItems() {
+            guard let item = collectionView.item(at: indexPath) as? IconCollectionItem,
+                  entries.indices.contains(indexPath.item)
+            else { continue }
+            let entry = entries[indexPath.item]
+            let status = next?.status(forPath: entry.fullPath, isDirectory: entry.isDirectory)
+            item.applyGitStatus(status, entry: entry)
+        }
+    }
+
     func syncRename(renamingItem: ItemRef?, draft: String) {
         self.renamingItem = renamingItem
         guard let collectionView else { return }
@@ -259,6 +277,7 @@ final class IconCollectionCoordinator: NSObject, NSCollectionViewDataSource, NSC
                 selected: selection.contains(entry.id),
                 renaming: renamingItem == entry.id,
                 renameDraft: getRenameDraft(),
+                gitStatus: gitSnapshot?.status(forPath: entry.fullPath, isDirectory: entry.isDirectory),
                 actions: self
             )
         }
@@ -308,6 +327,7 @@ final class IconCollectionCoordinator: NSObject, NSCollectionViewDataSource, NSC
             selected: selection.contains(entry.id),
             renaming: renamingItem == entry.id,
             renameDraft: getRenameDraft(),
+            gitStatus: gitSnapshot?.status(forPath: entry.fullPath, isDirectory: entry.isDirectory),
             actions: self
         )
         return item
@@ -741,6 +761,10 @@ class IconCollectionItem: NSCollectionViewItem, NSTextFieldDelegate, NSDraggingS
     fileprivate let label = NSTextField(labelWithString: "")
     private let renameField = NSTextField(string: "")
     private let selectionBackground = NSView()
+    private let gitBadgeContainer = NonInteractiveBadgeView()
+    private let gitBadgeLabel = NSTextField(labelWithString: "")
+    private var gitBadgeWidthConstraint: NSLayoutConstraint?
+    private var gitBadgeHeightConstraint: NSLayoutConstraint?
     private var iconWidthConstraint: NSLayoutConstraint?
     private var iconHeightConstraint: NSLayoutConstraint?
     private var didBuildView = false
@@ -806,8 +830,26 @@ class IconCollectionItem: NSCollectionViewItem, NSTextFieldDelegate, NSDraggingS
 
         view.addSubview(selectionBackground)
         view.addSubview(iconView)
+        view.addSubview(gitBadgeContainer)
         view.addSubview(label)
         view.addSubview(renameField)
+
+        gitBadgeContainer.wantsLayer = true
+        gitBadgeContainer.isHidden = true
+        gitBadgeContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        gitBadgeLabel.alignment = .center
+        gitBadgeLabel.font = .monospacedSystemFont(ofSize: 9, weight: .bold)
+        gitBadgeLabel.drawsBackground = false
+        gitBadgeLabel.isBezeled = false
+        gitBadgeLabel.isEditable = false
+        gitBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        gitBadgeContainer.addSubview(gitBadgeLabel)
+
+        let badgeW = gitBadgeContainer.widthAnchor.constraint(equalToConstant: 16)
+        let badgeH = gitBadgeContainer.heightAnchor.constraint(equalToConstant: 15)
+        gitBadgeWidthConstraint = badgeW
+        gitBadgeHeightConstraint = badgeH
 
         let width = iconView.widthAnchor.constraint(equalToConstant: 64)
         let height = iconView.heightAnchor.constraint(equalToConstant: 64)
@@ -829,6 +871,13 @@ class IconCollectionItem: NSCollectionViewItem, NSTextFieldDelegate, NSDraggingS
             width,
             height,
 
+            gitBadgeContainer.topAnchor.constraint(equalTo: iconView.topAnchor, constant: -2),
+            gitBadgeContainer.trailingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 3),
+            badgeW,
+            badgeH,
+            gitBadgeLabel.centerXAnchor.constraint(equalTo: gitBadgeContainer.centerXAnchor),
+            gitBadgeLabel.centerYAnchor.constraint(equalTo: gitBadgeContainer.centerYAnchor),
+
             label.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 6),
             label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             label.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 4),
@@ -846,6 +895,7 @@ class IconCollectionItem: NSCollectionViewItem, NSTextFieldDelegate, NSDraggingS
         selected: Bool,
         renaming: Bool,
         renameDraft: String,
+        gitStatus: GitFileStatus?,
         actions: IconItemActionHandling
     ) {
         buildViewIfNeeded()
@@ -857,8 +907,7 @@ class IconCollectionItem: NSCollectionViewItem, NSTextFieldDelegate, NSDraggingS
         iconMaxPoints = metrics.iconPoints
         iconRequest?.cancel()
 
-        iconView.alphaValue = CGFloat(entry.listingOpacity)
-        label.alphaValue = CGFloat(entry.listingOpacity)
+        applyGitStatus(gitStatus, entry: entry)
         label.stringValue = entry.name
         label.font = .systemFont(ofSize: metrics.labelFontSize)
         label.maximumNumberOfLines = metrics.lineLimit
@@ -890,12 +939,46 @@ class IconCollectionItem: NSCollectionViewItem, NSTextFieldDelegate, NSDraggingS
         setRenaming(renaming, draft: renameDraft)
     }
 
+    func applyGitStatus(_ status: GitFileStatus?, entry: FileEntry) {
+        let opacity = status == .ignored ? min(entry.listingOpacity, 0.55) : entry.listingOpacity
+        iconView.alphaValue = CGFloat(opacity)
+        label.alphaValue = CGFloat(opacity)
+
+        guard let status, status != .ignored else {
+            gitBadgeContainer.isHidden = true
+            return
+        }
+
+        gitBadgeContainer.isHidden = false
+        let accent = status.nsColor
+        if entry.isBrowsable {
+            gitBadgeLabel.isHidden = true
+            gitBadgeWidthConstraint?.constant = 9
+            gitBadgeHeightConstraint?.constant = 9
+            gitBadgeContainer.layer?.cornerRadius = 4.5
+            gitBadgeContainer.layer?.backgroundColor = accent.cgColor
+            gitBadgeContainer.layer?.borderColor = NSColor.windowBackgroundColor.cgColor
+            gitBadgeContainer.layer?.borderWidth = 1.25
+        } else {
+            gitBadgeLabel.isHidden = false
+            gitBadgeLabel.stringValue = status.shortCode
+            gitBadgeLabel.textColor = .white
+            gitBadgeWidthConstraint?.constant = 16
+            gitBadgeHeightConstraint?.constant = 15
+            gitBadgeContainer.layer?.cornerRadius = 4.5
+            gitBadgeContainer.layer?.backgroundColor = accent.withAlphaComponent(0.92).cgColor
+            gitBadgeContainer.layer?.borderColor = NSColor.windowBackgroundColor.withAlphaComponent(0.85).cgColor
+            gitBadgeContainer.layer?.borderWidth = 1
+        }
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         iconRequest?.cancel()
         iconRequest = nil
         loadToken = UUID()
         iconView.image = nil
+        gitBadgeContainer.isHidden = true
     }
 
     private func applyDisplayedIcon(_ display: FileIcon.Display) {
@@ -1145,4 +1228,8 @@ private final class IconItemRootView: NSView {
             lastClickAt = Date()
         }
     }
+}
+
+private final class NonInteractiveBadgeView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

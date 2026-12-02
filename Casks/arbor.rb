@@ -1,8 +1,8 @@
 cask "arbor" do
-  version "1.13.0"
+  version "1.14.0"
 
   on_arm do
-    sha256 "bdefe810916860161fbb7d8f433e3e0803f5777350d9a1d61d03935c8e59c30a"
+    sha256 "19696ea344c5dab40c46472604184b1344b760b20d9fc17dbf2dd33d037e927a"
 
     url "https://github.com/cacuscacus/arbor/releases/download/v#{version}/Arbor-#{version}-macos-arm64.zip"
   end

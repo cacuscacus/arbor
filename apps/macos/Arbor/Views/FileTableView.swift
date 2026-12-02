@@ -15,6 +15,7 @@ struct FileTableView<MenuContent: View, EmptyMenu: View>: View {
     var currentFolder: ItemRef?
     var showsLocation: Bool
     var dragState: FileDragState
+    var gitSnapshot: GitRepoSnapshot? = nil
     var isTypeAheadActive: Bool = false
     var scrollToItemRequest: (token: UUID, item: ItemRef)? = nil
     var onOpenRow: (FileEntry) -> Void
@@ -31,6 +32,8 @@ struct FileTableView<MenuContent: View, EmptyMenu: View>: View {
         // Cell-only onDrag made drags from the name/columns start multi-select instead.
         Table(of: FileEntry.self, selection: $selection, sortOrder: $sortOrder) {
             TableColumn("Name", value: \.name) { entry in
+                let gitStatus = gitSnapshot?.status(forPath: entry.fullPath, isDirectory: entry.isDirectory)
+                let rowOpacity = gitStatus == .ignored ? min(entry.listingOpacity, 0.55) : entry.listingOpacity
                 HStack(spacing: 6) {
                     FileIconImage(item: entry.id, size: 16)
 
@@ -50,9 +53,14 @@ struct FileTableView<MenuContent: View, EmptyMenu: View>: View {
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .allowsHitTesting(false)
+
+                        if let gitStatus, gitStatus != .ignored {
+                            GitStatusRowBadge(status: gitStatus, isFolder: entry.isBrowsable)
+                                .allowsHitTesting(false)
+                        }
                     }
                 }
-                .opacity(entry.listingOpacity)
+                .opacity(rowOpacity)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
@@ -207,6 +215,7 @@ struct FileIconView<MenuContent: View, EmptyMenu: View>: View {
     /// Drop destination for empty canvas / non-folder icons (pane's current folder).
     var currentFolder: ItemRef?
     var dragState: FileDragState
+    var gitSnapshot: GitRepoSnapshot? = nil
     var isTypeAheadActive: Bool = false
     var scrollToItemRequest: (token: UUID, item: ItemRef)? = nil
     var onOpen: (FileEntry) -> Void
@@ -230,6 +239,7 @@ struct FileIconView<MenuContent: View, EmptyMenu: View>: View {
             iconMetrics: iconMetrics,
             currentFolder: currentFolder,
             dragState: dragState,
+            gitSnapshot: gitSnapshot,
             isTypeAheadActive: isTypeAheadActive,
             scrollToItemRequest: scrollToItemRequest,
             onOpen: onOpen,
@@ -261,6 +271,29 @@ struct FileIconView<MenuContent: View, EmptyMenu: View>: View {
 }
 
 // MARK: - Shared UI pieces
+
+private struct GitStatusRowBadge: View {
+    let status: GitFileStatus
+    let isFolder: Bool
+
+    var body: some View {
+        if isFolder {
+            Circle()
+                .fill(status.swiftUIColor)
+                .frame(width: 6, height: 6)
+                .padding(.trailing, 2)
+                .help("Contains \(status.label.lowercased()) files")
+        } else {
+            Text(status.shortCode)
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(status.swiftUIColor)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(status.swiftUIColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .help("Git: \(status.label)")
+        }
+    }
+}
 
 struct FileIconImage: View {
     let item: ItemRef

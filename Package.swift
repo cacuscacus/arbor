@@ -30,6 +30,7 @@ let package = Package(
                 "SearchQueryParser.swift",
                 "SearchPreferencesStore.swift",
                 "FinderParityHelpers.swift",
+                "GitStatusParser.swift",
             ]
         ),
         .testTarget(

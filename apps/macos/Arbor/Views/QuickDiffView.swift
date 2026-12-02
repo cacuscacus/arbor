@@ -2,9 +2,48 @@ import AppKit
 import SwiftUI
 
 struct QuickDiffRequest: Identifiable {
+    enum Source {
+        case twoFiles(left: URL, right: URL)
+        case againstHead(file: URL, repoRoot: URL, branchName: String)
+    }
+
     let id = UUID()
-    let left: URL
-    let right: URL
+    let source: Source
+
+    init(left: URL, right: URL) {
+        self.source = .twoFiles(left: left, right: right)
+    }
+
+    init(fileAgainstHead file: URL, repoRoot: URL, branchName: String) {
+        self.source = .againstHead(file: file, repoRoot: repoRoot, branchName: branchName)
+    }
+
+    var taskIdentity: String {
+        switch source {
+        case .twoFiles(let left, let right):
+            return "files:\(left.path)\u{1f}\(right.path)"
+        case .againstHead(let file, let repoRoot, let branch):
+            return "head:\(repoRoot.path)\u{1f}\(file.path)\u{1f}\(branch)"
+        }
+    }
+
+    var windowTitle: String {
+        switch source {
+        case .twoFiles:
+            return "Quick Diff"
+        case .againstHead:
+            return "Git Diff vs HEAD"
+        }
+    }
+
+    var windowSubtitle: String {
+        switch source {
+        case .twoFiles(let left, let right):
+            return "\(left.lastPathComponent) ↔ \(right.lastPathComponent)"
+        case .againstHead(let file, _, let branch):
+            return "HEAD (\(branch)) ↔ \(file.lastPathComponent)"
+        }
+    }
 }
 
 struct QuickDiffView: View {
@@ -20,8 +59,7 @@ struct QuickDiffView: View {
         case right
     }
 
-    let left: URL
-    let right: URL
+    let request: QuickDiffRequest
 
     @Environment(\.dismiss) private var dismiss
     @State private var mode: Mode = .sideBySide
@@ -57,7 +95,7 @@ struct QuickDiffView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 900, idealWidth: 1100, minHeight: 560, idealHeight: 700)
-        .task(id: "\(left.path)\u{1f}\(right.path)") {
+        .task(id: request.taskIdentity) {
             await load()
         }
     }
@@ -65,9 +103,9 @@ struct QuickDiffView: View {
     private var header: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Quick Diff")
+                Text(request.windowTitle)
                     .font(.headline)
-                Text("\(left.lastPathComponent) ↔ \(right.lastPathComponent)")
+                Text(request.windowSubtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -139,9 +177,12 @@ struct QuickDiffView: View {
         columnWidth: CGFloat
     ) -> some View {
         VStack(spacing: 0) {
-            fileHeader(side == .left ? document.leftURL : document.rightURL)
-                .frame(width: columnWidth, alignment: .leading)
-                .background(.bar)
+            fileHeader(
+                title: side == .left ? document.leftTitle : document.rightTitle,
+                subtitle: side == .left ? document.leftSubtitle : document.rightSubtitle
+            )
+            .frame(width: columnWidth, alignment: .leading)
+            .background(.bar)
             Divider()
 
             GeometryReader { proxy in
@@ -153,6 +194,8 @@ struct QuickDiffView: View {
                             DiffLineCell(
                                 number: side == .left ? row.oldLineNumber : row.newLineNumber,
                                 text: side == .left ? row.oldText : row.newText,
+                                segments: side == .left ? row.oldSegments : row.newSegments,
+                                wordHighlightColor: side == .left ? .red.opacity(0.28) : .green.opacity(0.28),
                                 tint: side == .left ? oldTint(for: row.kind) : newTint(for: row.kind)
                             )
                             .frame(width: lineWidth, alignment: .leading)
@@ -190,10 +233,10 @@ struct QuickDiffView: View {
     private func unified(_ document: QuickDiffDocument) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                fileHeader(document.leftURL)
+                fileHeader(title: document.leftTitle, subtitle: document.leftSubtitle)
                 Image(systemName: "arrow.right")
                     .foregroundStyle(.secondary)
-                fileHeader(document.rightURL)
+                fileHeader(title: document.rightTitle, subtitle: document.rightSubtitle)
             }
             .background(.bar)
             Divider()
@@ -223,6 +266,8 @@ struct QuickDiffView: View {
                 newNumber: row.newLineNumber,
                 marker: " ",
                 text: row.oldText ?? "",
+                segments: [],
+                wordHighlightColor: .clear,
                 tint: .clear
             )
         case .removed:
@@ -231,6 +276,8 @@ struct QuickDiffView: View {
                 newNumber: nil,
                 marker: "−",
                 text: row.oldText ?? "",
+                segments: [],
+                wordHighlightColor: .clear,
                 tint: .red.opacity(0.12)
             )
         case .added:
@@ -239,6 +286,8 @@ struct QuickDiffView: View {
                 newNumber: row.newLineNumber,
                 marker: "+",
                 text: row.newText ?? "",
+                segments: [],
+                wordHighlightColor: .clear,
                 tint: .green.opacity(0.12)
             )
         case .changed:
@@ -248,6 +297,8 @@ struct QuickDiffView: View {
                     newNumber: nil,
                     marker: "−",
                     text: row.oldText ?? "",
+                    segments: row.oldSegments,
+                    wordHighlightColor: .red.opacity(0.28),
                     tint: .red.opacity(0.12)
                 )
                 UnifiedDiffLine(
@@ -255,6 +306,8 @@ struct QuickDiffView: View {
                     newNumber: row.newLineNumber,
                     marker: "+",
                     text: row.newText ?? "",
+                    segments: row.newSegments,
+                    wordHighlightColor: .green.opacity(0.28),
                     tint: .green.opacity(0.12)
                 )
             }
@@ -277,12 +330,12 @@ struct QuickDiffView: View {
         return ("0" as NSString).size(withAttributes: [.font: font]).width
     }()
 
-    private func fileHeader(_ url: URL) -> some View {
+    private func fileHeader(title: String, subtitle: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(url.lastPathComponent)
+            Text(title)
                 .font(.system(.caption, design: .monospaced, weight: .semibold))
                 .lineLimit(1)
-            Text(url.deletingLastPathComponent().path)
+            Text(subtitle)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -296,7 +349,7 @@ struct QuickDiffView: View {
     private func oldTint(for kind: QuickDiffRow.Kind) -> Color {
         switch kind {
         case .removed: return .red.opacity(0.12)
-        case .changed: return .orange.opacity(0.12)
+        case .changed: return .red.opacity(0.08)
         default: return .clear
         }
     }
@@ -304,7 +357,7 @@ struct QuickDiffView: View {
     private func newTint(for kind: QuickDiffRow.Kind) -> Color {
         switch kind {
         case .added: return .green.opacity(0.12)
-        case .changed: return .orange.opacity(0.12)
+        case .changed: return .green.opacity(0.08)
         default: return .clear
         }
     }
@@ -316,7 +369,17 @@ struct QuickDiffView: View {
         leftMaxCharacters = 0
         rightMaxCharacters = 0
         do {
-            let loaded = try await QuickDiffService.compare(left: left, right: right)
+            let loaded: QuickDiffDocument
+            switch request.source {
+            case .twoFiles(let left, let right):
+                loaded = try await QuickDiffService.compare(left: left, right: right)
+            case .againstHead(let file, let repoRoot, let branchName):
+                loaded = try await QuickDiffService.compareAgainstHead(
+                    file: file,
+                    repoRoot: repoRoot,
+                    branchName: branchName
+                )
+            }
             for row in loaded.rows {
                 leftMaxCharacters = max(leftMaxCharacters, row.oldText?.count ?? 0)
                 rightMaxCharacters = max(rightMaxCharacters, row.newText?.count ?? 0)
@@ -331,9 +394,30 @@ struct QuickDiffView: View {
     }
 }
 
+private func attributedDiffLine(
+    text: String,
+    segments: [InlineDiffSegment],
+    highlightColor: Color
+) -> AttributedString {
+    guard !segments.isEmpty, segments.contains(where: \.isHighlighted) else {
+        return AttributedString(text)
+    }
+    var result = AttributedString()
+    for segment in segments {
+        var part = AttributedString(segment.text)
+        if segment.isHighlighted {
+            part.backgroundColor = highlightColor
+        }
+        result.append(part)
+    }
+    return result
+}
+
 private struct DiffLineCell: View {
     let number: Int?
     let text: String?
+    let segments: [InlineDiffSegment]
+    let wordHighlightColor: Color
     let tint: Color
 
     var body: some View {
@@ -342,7 +426,7 @@ private struct DiffLineCell: View {
                 .foregroundStyle(.tertiary)
                 .frame(width: 46, alignment: .trailing)
                 .padding(.trailing, 8)
-            Text(text ?? "")
+            Text(attributedDiffLine(text: text ?? "", segments: segments, highlightColor: wordHighlightColor))
                 .foregroundStyle(text == nil ? .tertiary : .primary)
                 .textSelection(.enabled)
                 .lineLimit(1)
@@ -360,6 +444,8 @@ private struct UnifiedDiffLine: View {
     let newNumber: Int?
     let marker: String
     let text: String
+    let segments: [InlineDiffSegment]
+    let wordHighlightColor: Color
     let tint: Color
 
     var body: some View {
@@ -370,7 +456,7 @@ private struct UnifiedDiffLine: View {
                 .frame(width: 46, alignment: .trailing)
             Text(marker)
                 .frame(width: 28)
-            Text(text)
+            Text(attributedDiffLine(text: text, segments: segments, highlightColor: wordHighlightColor))
                 .textSelection(.enabled)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)

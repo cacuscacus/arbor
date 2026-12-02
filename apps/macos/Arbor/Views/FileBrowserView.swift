@@ -97,6 +97,8 @@ private struct LocalFileBrowserView: View {
 
     @State private var listingTask: Task<Void, Never>?
     @State private var mutationTask: Task<Void, Never>?
+    @State private var gitStatusTask: Task<Void, Never>?
+    @State private var gitSnapshot: GitRepoSnapshot?
     @State private var volumeAvailableBytes: Int64?
     @State private var showsGoToFolder = false
     /// Item to select once a navigation finishes (Go to Folder on a file).
@@ -227,8 +229,10 @@ private struct LocalFileBrowserView: View {
                     directory: navigation.current,
                     dragState: dragState,
                     statusSummary: statusBarSummary,
+                    gitSnapshot: gitSnapshot,
                     onNavigate: { target in navigate(to: target) },
-                    onTransfer: handleTransfer
+                    onTransfer: handleTransfer,
+                    onRefreshGit: refreshGitStatus
                 )
             }
         }
@@ -338,6 +342,7 @@ private struct LocalFileBrowserView: View {
             .onDisappear {
                 listingTask?.cancel()
                 detailsTask?.cancel()
+                gitStatusTask?.cancel()
                 search.cancel()
                 QuickLookController.shared.close()
                 DocumentPreviewController.shared.close()
@@ -433,7 +438,7 @@ private struct LocalFileBrowserView: View {
                 MultiSelectionInfoView(info: info)
             }
             .sheet(item: $quickDiffRequest) { request in
-                QuickDiffView(left: request.left, right: request.right)
+                QuickDiffView(request: request)
             }
             .sheet(isPresented: $showsGoToFolder) {
                 GoToFolderSheet(currentDirectory: goToFolderRoot) { folder, selection in
@@ -890,6 +895,7 @@ private struct LocalFileBrowserView: View {
                 currentFolder: isSearchActive ? nil : navigation.current,
                 showsLocation: showsLocation,
                 dragState: dragState,
+                gitSnapshot: gitSnapshot,
                 isTypeAheadActive: isTypeAheadActive,
                 scrollToItemRequest: scrollToItemRequest,
                 onOpenRow: { entry in
@@ -913,6 +919,7 @@ private struct LocalFileBrowserView: View {
                 iconMetrics: displaySettings.iconMetrics,
                 currentFolder: isSearchActive ? nil : navigation.current,
                 dragState: dragState,
+                gitSnapshot: gitSnapshot,
                 isTypeAheadActive: isTypeAheadActive,
                 scrollToItemRequest: scrollToItemRequest,
                 onOpen: { entry in
@@ -971,6 +978,9 @@ private struct LocalFileBrowserView: View {
                 }
                 Button("Open in Cursor") {
                     WorkspaceActions.openInCursor(at: navigation.current)
+                }
+                if let folderURL = localPath {
+                    openInIDEMenu(urls: [folderURL])
                 }
             }
         }
@@ -1039,8 +1049,8 @@ private struct LocalFileBrowserView: View {
             }
         }
 
-        if canQuickDiff(targets) {
-            Button("Quick Diff…") {
+        if let diffTitle = quickDiffMenuTitle(targets) {
+            Button(diffTitle) {
                 commitContextSelection(anchor: anchor)
                 presentQuickDiff(for: previewTargets(for: anchor))
             }
@@ -1132,6 +1142,10 @@ private struct LocalFileBrowserView: View {
                 WorkspaceActions.openInCursor(
                     at: WorkspaceActions.executionContext(for: resolved).workingDirectory
                 )
+            }
+
+            openInIDEMenu(urls: localURLs) {
+                commitContextSelection(anchor: anchor)
             }
         }
 
@@ -1289,8 +1303,25 @@ private struct LocalFileBrowserView: View {
     }
 
     private func canQuickDiff(_ targets: [FileEntry]) -> Bool {
-        targets.count == 2
-            && targets.allSatisfy { !$0.isBrowsable && $0.localURL != nil }
+        quickDiffMenuTitle(targets) != nil
+    }
+
+    private func quickDiffMenuTitle(_ targets: [FileEntry]) -> String? {
+        if targets.count == 2,
+           targets.allSatisfy({ !$0.isBrowsable && $0.localURL != nil })
+        {
+            return "Quick Diff…"
+        }
+        if targets.count == 1,
+           let only = targets.first,
+           !only.isBrowsable,
+           let url = only.localURL,
+           let snapshot = gitSnapshot,
+           snapshot.canDiffAgainstHead(path: url.path)
+        {
+            return "Diff against HEAD…"
+        }
+        return nil
     }
 
     private func canOpen(_ targets: [FileEntry]) -> Bool {
@@ -1301,14 +1332,27 @@ private struct LocalFileBrowserView: View {
     }
 
     private func presentQuickDiff(for targets: [FileEntry]) {
-        guard canQuickDiff(targets),
-              let left = targets[0].localURL,
-              let right = targets[1].localURL
-        else { return }
-        quickDiffRequest = QuickDiffRequest(
-            left: left,
-            right: right
-        )
+        if targets.count == 2,
+           targets.allSatisfy({ !$0.isBrowsable }),
+           let left = targets[0].localURL,
+           let right = targets[1].localURL
+        {
+            quickDiffRequest = QuickDiffRequest(left: left, right: right)
+            return
+        }
+        if targets.count == 1,
+           let only = targets.first,
+           !only.isBrowsable,
+           let fileURL = only.localURL,
+           let snapshot = gitSnapshot,
+           snapshot.canDiffAgainstHead(path: fileURL.path)
+        {
+            quickDiffRequest = QuickDiffRequest(
+                fileAgainstHead: fileURL,
+                repoRoot: URL(fileURLWithPath: snapshot.repoRootPath, isDirectory: true),
+                branchName: snapshot.branchName
+            )
+        }
     }
 
     // MARK: - Search / navigation
@@ -1402,6 +1446,7 @@ private struct LocalFileBrowserView: View {
                 refreshVisibleEntries()
                 applyPendingSelection()
                 refreshVolumeAvailableBytes()
+                refreshGitStatus()
             } catch is CancellationError {
                 return
             } catch {
@@ -1667,6 +1712,47 @@ private struct LocalFileBrowserView: View {
         let icon = NSWorkspace.shared.icon(forFile: appURL.path)
         icon.size = NSSize(width: 16, height: 16)
         return icon
+    }
+
+    @ViewBuilder
+    private func openInIDEMenu(
+        urls: [URL],
+        beforeOpen: (() -> Void)? = nil
+    ) -> some View {
+        let ides = IDEApplicationCatalog.installedIDEs()
+        if !ides.isEmpty, !urls.isEmpty {
+            Menu("Open in IDE") {
+                ForEach(ides) { ide in
+                    Button {
+                        beforeOpen?()
+                        IDEApplicationCatalog.open(urls, in: ide)
+                    } label: {
+                        Label {
+                            Text(ide.name)
+                        } icon: {
+                            Image(nsImage: ide.icon)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func refreshGitStatus() {
+        gitStatusTask?.cancel()
+        guard let directory = localPath else {
+            gitSnapshot = nil
+            return
+        }
+        guard GitStatusService.nearestGitMarkerDirectory(for: directory) != nil else {
+            gitSnapshot = nil
+            return
+        }
+        gitStatusTask = Task {
+            let snapshot = await GitStatusService.loadStatus(for: directory)
+            guard !Task.isCancelled, localPath == directory else { return }
+            gitSnapshot = snapshot
+        }
     }
 
     private func copySelection() {

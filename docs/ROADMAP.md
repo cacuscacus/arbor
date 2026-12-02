@@ -252,21 +252,21 @@ Implementation note: macOS first (SwiftUI `WindowGroup` + tab/split containers +
 
 ## Phase 4 — Developer mode & quick file diff
 
-Ambient Git + a fast two-file compare — the “I’m in a repo” feeling without becoming a full IDE.
+Ambient Git + a fast two-file / `HEAD` compare — the “I’m in a repo” feeling without becoming a full IDE.
 
-- ⬚ Git status badges in the list / sidebar; detect repos for a sidebar section
-- ⬚ Open in Cursor / VS Code / Zed / Xcode / IntelliJ / …
+- ✓ Ambient Git branch pill (ahead/behind, dirty dot, click-to-copy) + Git status badges in List and Icon views with ancestor folder rollup and `.gitignore` dimming ([v1.14.0](https://github.com/cacuscacus/arbor/releases/tag/v1.14.0)); optional repo sidebar section remains open
+- ✓ **Open in IDE** submenu (Cursor, VS Code, Zed, Xcode, Windsurf, JetBrains IDEs, Sublime Text, Nova) with native icons ([v1.14.0](https://github.com/cacuscacus/arbor/releases/tag/v1.14.0))
 - ⬚ Blame / file history (deeper Git)
 
-### Quick diff (two-file compare)
+### Quick diff (two-file & `HEAD` compare)
 
-User selects **exactly two files** (or picks “Diff with…” from a second path) → opens a **simple, readable diff viewer** optimized for fast checks, not a full merge tool.
+User selects **exactly two files** or **one modified tracked file** → opens a **simple, readable diff viewer** optimized for fast checks, not a full merge tool.
 
 - ✓ Side-by-side and unified views with line highlighting ([v1.5.0](https://github.com/cacuscacus/arbor/releases/tag/v1.5.0))
-- ⬚ Word-level highlighting inside changed lines
+- ✓ Word-level highlighting inside changed lines ([v1.14.0](https://github.com/cacuscacus/arbor/releases/tag/v1.14.0))
 - ✓ Binary / huge-file guards with clear messaging
-- ⬚ Optional: diff working tree vs HEAD for one file when inside a Git repo
-- ✓ Keyboard-first: `⌘D` when exactly two files are selected; **Quick Diff…** context action
+- ✓ Diff working tree vs `HEAD` for one modified tracked file when inside a Git repo ([v1.14.0](https://github.com/cacuscacus/arbor/releases/tag/v1.14.0))
+- ✓ Keyboard-first: `⌘D` for 2-file **Quick Diff…** or 1-file **Diff against HEAD…** context action
 
 Out of scope for the first cut: three-way merge, editing inside the diff, directory diffs (those can follow).
 

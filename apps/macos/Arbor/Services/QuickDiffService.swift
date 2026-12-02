@@ -1,8 +1,10 @@
 import Foundation
 
 struct QuickDiffDocument: Sendable {
-    let leftURL: URL
-    let rightURL: URL
+    let leftTitle: String
+    let leftSubtitle: String
+    let rightTitle: String
+    let rightSubtitle: String
     let rows: [QuickDiffRow]
     let addedCount: Int
     let removedCount: Int
@@ -22,6 +24,8 @@ struct QuickDiffRow: Identifiable, Sendable {
     let newLineNumber: Int?
     let oldText: String?
     let newText: String?
+    let oldSegments: [InlineDiffSegment]
+    let newSegments: [InlineDiffSegment]
     let kind: Kind
 }
 
@@ -63,10 +67,35 @@ enum QuickDiffService {
             let rightLines = try readLines(from: right)
             try Task.checkCancellation()
             return buildDocument(
-                leftURL: left,
-                rightURL: right,
+                leftTitle: left.lastPathComponent,
+                leftSubtitle: left.deletingLastPathComponent().path,
+                rightTitle: right.lastPathComponent,
+                rightSubtitle: right.deletingLastPathComponent().path,
                 oldLines: leftLines,
                 newLines: rightLines
+            )
+        }.value
+    }
+
+    nonisolated static func compareAgainstHead(
+        file: URL,
+        repoRoot: URL,
+        branchName: String
+    ) async throws -> QuickDiffDocument {
+        let headData = try await GitStatusService.headFileContents(for: file, repoRoot: repoRoot)
+        return try await Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let headLines = try decodeLines(from: headData, displayName: "HEAD:\(file.lastPathComponent)")
+            try Task.checkCancellation()
+            let workingLines = try readLines(from: file)
+            try Task.checkCancellation()
+            return buildDocument(
+                leftTitle: "\(file.lastPathComponent) (HEAD · \(branchName))",
+                leftSubtitle: "Committed revision on \(branchName)",
+                rightTitle: "\(file.lastPathComponent) (Working Tree)",
+                rightSubtitle: file.deletingLastPathComponent().path,
+                oldLines: headLines,
+                newLines: workingLines
             )
         }.value
     }
@@ -83,14 +112,18 @@ enum QuickDiffService {
         guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]) else {
             throw QuickDiffError.unreadable(url.lastPathComponent)
         }
+        return try decodeLines(from: data, displayName: url.lastPathComponent)
+    }
+
+    nonisolated private static func decodeLines(from data: Data, displayName: String) throws -> [String] {
         if data.count > maximumBytes {
-            throw QuickDiffError.tooLarge(url.lastPathComponent, maximumBytes / 1024 / 1024)
+            throw QuickDiffError.tooLarge(displayName, maximumBytes / 1024 / 1024)
         }
         if data.prefix(8_192).contains(0) {
-            throw QuickDiffError.binary(url.lastPathComponent)
+            throw QuickDiffError.binary(displayName)
         }
         guard let text = String(data: data, encoding: .utf8) else {
-            throw QuickDiffError.unsupportedEncoding(url.lastPathComponent)
+            throw QuickDiffError.unsupportedEncoding(displayName)
         }
 
         var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -98,14 +131,16 @@ enum QuickDiffService {
             lines.removeLast()
         }
         if lines.count > maximumLines {
-            throw QuickDiffError.tooManyLines(url.lastPathComponent, maximumLines)
+            throw QuickDiffError.tooManyLines(displayName, maximumLines)
         }
         return lines
     }
 
     nonisolated private static func buildDocument(
-        leftURL: URL,
-        rightURL: URL,
+        leftTitle: String,
+        leftSubtitle: String,
+        rightTitle: String,
+        rightSubtitle: String,
         oldLines: [String],
         newLines: [String]
     ) -> QuickDiffDocument {
@@ -135,12 +170,15 @@ enum QuickDiffService {
             let insertedText = insertions[newIndex]
 
             if let removedText, let insertedText {
+                let inline = WordDiffEngine.diff(oldLine: removedText, newLine: insertedText)
                 rows.append(QuickDiffRow(
                     id: rows.count,
                     oldLineNumber: oldIndex + 1,
                     newLineNumber: newIndex + 1,
                     oldText: removedText,
                     newText: insertedText,
+                    oldSegments: inline.old,
+                    newSegments: inline.new,
                     kind: .changed
                 ))
                 oldIndex += 1
@@ -153,6 +191,8 @@ enum QuickDiffService {
                     newLineNumber: nil,
                     oldText: removedText,
                     newText: nil,
+                    oldSegments: [],
+                    newSegments: [],
                     kind: .removed
                 ))
                 oldIndex += 1
@@ -164,6 +204,8 @@ enum QuickDiffService {
                     newLineNumber: newIndex + 1,
                     oldText: nil,
                     newText: insertedText,
+                    oldSegments: [],
+                    newSegments: [],
                     kind: .added
                 ))
                 newIndex += 1
@@ -175,6 +217,8 @@ enum QuickDiffService {
                     newLineNumber: newIndex + 1,
                     oldText: oldLines[oldIndex],
                     newText: newLines[newIndex],
+                    oldSegments: [],
+                    newSegments: [],
                     kind: .unchanged
                 ))
                 oldIndex += 1
@@ -187,6 +231,8 @@ enum QuickDiffService {
                     newLineNumber: nil,
                     oldText: text,
                     newText: nil,
+                    oldSegments: [],
+                    newSegments: [],
                     kind: .removed
                 ))
                 oldIndex += 1
@@ -199,6 +245,8 @@ enum QuickDiffService {
                     newLineNumber: newIndex + 1,
                     oldText: nil,
                     newText: text,
+                    oldSegments: [],
+                    newSegments: [],
                     kind: .added
                 ))
                 newIndex += 1
@@ -207,8 +255,10 @@ enum QuickDiffService {
         }
 
         return QuickDiffDocument(
-            leftURL: leftURL,
-            rightURL: rightURL,
+            leftTitle: leftTitle,
+            leftSubtitle: leftSubtitle,
+            rightTitle: rightTitle,
+            rightSubtitle: rightSubtitle,
             rows: rows,
             addedCount: added,
             removedCount: removed,

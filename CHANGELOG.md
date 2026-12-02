@@ -11,6 +11,18 @@ in the same commit as each version bump — see [docs/RELEASES.md](docs/RELEASES
 
 ## [Unreleased]
 
+## [1.14.0] — 2026-12-02
+
+### Added
+
+- **Ambient Git status & branch pill (`GitStatusParser`, `GitStatusService`, `BreadcrumbBar`)**: automatically detects Git repositories via an in-process `.git` ancestor walk (zero subprocesses outside repos) and runs non-locking `git status --porcelain=v2 --branch -z --ignored=matching` asynchronously off the MainActor:
+  - **Branch pill** in the breadcrumb bar showing the active branch (or detached `@shortSHA`), subtle orange dirty indicator, `↑ahead`/`↓behind` counters, status summary tooltip, click-to-copy branch name, and context menu (`Copy Branch Name`, `Refresh Git Status`)
+  - **List & Icon view badges**: crisp monospaced file badges (`M`, `A`, `U`, `D`, `R`, `!`), rolled-up folder status dots (prioritizing conflicts → modified → deleted → renamed → added → untracked without marking folders dirty for ignored files), and subtle dimming for `.gitignore`d entries
+- **Diff working tree against `HEAD` (`QuickDiffService`, `QuickDiffView`)**: select any single modified, renamed, deleted, or conflicted tracked file and press **`⌘D`** (or right-click → **Diff against HEAD…**) to compare it directly against `HEAD` (`git show HEAD:<path>`) in Arbor's side-by-side / unified diff viewer
+- **Word-level inline diff highlighting (`WordDiffEngine`)**: changed lines in both **Quick Diff** (two-file compare) and **Diff against `HEAD`** now highlight the exact added/removed tokens inline in both Side-by-Side and Unified modes, with an automatic token-count guard so minified lines stay fast
+- **Open in IDE submenu (`IDEApplicationCatalog`)**: dynamically discovers installed macOS editors and IDEs (Cursor, Visual Studio Code, Zed, Xcode, Windsurf, IntelliJ IDEA, WebStorm, PyCharm, GoLand, Sublime Text, Nova) with native app icons in both item and empty-space context menus
+- **Unit tests (`GitStatusParserTests`)**: 6 new tests covering porcelain v2 `-z` parsing, NUL-separated renames with spaces, detached HEAD, folder rollup priorities, `HEAD` diff eligibility, and `WordDiffEngine` token highlighting + oversized-line guards (118 Swift tests total)
+
 ## [1.13.0] — 2026-11-25
 
 ### Added
