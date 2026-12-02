@@ -59,6 +59,7 @@ struct ArborApp: App {
                 Divider()
                 SortByCommands()
                 Divider()
+                InspectorVisibilityCommands()
                 TerminalVisibilityCommands()
                 Divider()
                 IconViewCommands()
@@ -207,6 +208,18 @@ private struct SortByCommands: View {
             }
         }
         .disabled(windowSort == nil)
+    }
+}
+
+private struct InspectorVisibilityCommands: View {
+    @AppStorage(InspectorPreferences.isVisibleKey) private var isInspectorVisible = false
+
+    var body: some View {
+        Button(isInspectorVisible ? "Hide Inspector" : "Show Inspector") {
+            isInspectorVisible.toggle()
+        }
+        .keyboardShortcut("p", modifiers: [.command, .shift])
+        .help("Show or hide the Preview / Inspector sidebar")
     }
 }
 

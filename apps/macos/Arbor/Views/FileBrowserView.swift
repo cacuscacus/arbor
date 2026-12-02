@@ -158,9 +158,16 @@ private struct LocalFileBrowserView: View {
             } else {
                 visibleEntries = BrowserSort.sorted(search.hits.map(\.entry), by: windowSort.descriptor)
             }
+            syncPaneInspectorState()
             return
         }
         visibleEntries = BrowserSort.sorted(entries, by: windowSort.descriptor)
+        syncPaneInspectorState()
+    }
+
+    private func syncPaneInspectorState() {
+        pane.listingItemCount = visibleEntries.count
+        pane.selectedEntries = selectedVisibleEntries()
     }
 
     var body: some View {
@@ -396,6 +403,7 @@ private struct LocalFileBrowserView: View {
             }
             .onChange(of: selection) { _, _ in
                 selectionMarkedAt = Date()
+                syncPaneInspectorState()
                 syncQuickLookIfOpen()
                 if let renamingItem, !selection.contains(renamingItem) {
                     cancelRename()
@@ -687,6 +695,8 @@ private struct LocalFileBrowserView: View {
             }
         case .quickLook:
             _ = toggleQuickLook()
+        case .quickDiff:
+            presentQuickDiff(for: selectedVisibleEntries())
         case .goToFolder:
             presentGoToFolder()
         }
@@ -1751,16 +1761,19 @@ private struct LocalFileBrowserView: View {
         gitStatusTask?.cancel()
         guard let directory = localPath else {
             gitSnapshot = nil
+            pane.gitSnapshot = nil
             return
         }
         guard GitStatusService.nearestGitMarkerDirectory(for: directory) != nil else {
             gitSnapshot = nil
+            pane.gitSnapshot = nil
             return
         }
         gitStatusTask = Task {
             let snapshot = await GitStatusService.loadStatus(for: directory)
             guard !Task.isCancelled, localPath == directory else { return }
             gitSnapshot = snapshot
+            pane.gitSnapshot = snapshot
         }
     }
 

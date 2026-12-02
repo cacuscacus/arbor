@@ -113,8 +113,9 @@ Shipped across [**v1.11.0**](https://github.com/cacuscacus/arbor/releases/tag/v1
 - ✓ **Transfer progress indicator + cancel button** (`TransferProgressStore` + `TransferProgressOverlay`, preserving APFS same-volume cloning and streaming cross-volume large copies with live byte progress)
 - ✓ **Async recursive folder size calculation** in `Get Info` and multi-selection Info (`FolderSizeCalculator`, hardlink-deduplicated & symlink-loop safe)
 - ✓ **Right-click column headers** in List view to toggle visible columns
+- ✓ **Collapsible Preview / Inspector sidebar (`⌘⇧P`)** ([v1.16.0](https://github.com/cacuscacus/arbor/releases/tag/v1.16.0)) — native trailing inspector with debounced image/PDF/code/Markdown/text previews, async folder sizes, Git status badges, multi-selection summaries, and quick actions
 - ⬚ **Future view modes (optional)**:
-  - Optional collapsible Preview/Inspector sidebar (`⌘⇧P`) and/or Column View (`⌘3`)
+  - Column View (`⌘3`)
 
 ---
 

@@ -14,6 +14,7 @@ struct ContentView: View {
     @State private var restoredFrame: CGRect?
     @AppStorage(TerminalPreferences.isVisibleKey) private var isTerminalVisible = false
     @AppStorage(TerminalPreferences.followCwdKey) private var followCwd = true
+    @AppStorage(InspectorPreferences.isVisibleKey) private var isInspectorVisible = false
     @State private var terminalRestartToken = UUID()
     @State private var sshPrompt: SSHAskpassService.Prompt?
     @Bindable private var agentRun = AgentRunCoordinator.shared
@@ -193,6 +194,12 @@ struct ContentView: View {
             }
             .overlay(alignment: .bottomTrailing) {
                 TransferProgressOverlay()
+            }
+            .inspector(isPresented: $isInspectorVisible) {
+                if let tab = selectedTab {
+                    InspectorSidebarView(pane: tab.focusedPane)
+                        .inspectorColumnWidth(min: 240, ideal: 280, max: 420)
+                }
             }
         }
         // Automatic style picks up Liquid Glass sidebar on Tahoe.
@@ -547,6 +554,7 @@ private struct FocusedPaneWindowChromeModifier: ViewModifier {
     var isEnabled: Bool
     @Bindable var tab: BrowserTab
     @Environment(WindowBrowserSortStore.self) private var windowSort
+    @AppStorage(InspectorPreferences.isVisibleKey) private var isInspectorVisible = false
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -644,6 +652,13 @@ private struct FocusedPaneWindowChromeModifier: ViewModifier {
                         Image(systemName: "magnifyingglass")
                     }
                     .help("Search")
+
+                    Button {
+                        isInspectorVisible.toggle()
+                    } label: {
+                        Image(systemName: "sidebar.right")
+                    }
+                    .help(isInspectorVisible ? "Hide Inspector (⌘⇧P)" : "Show Inspector (⌘⇧P)")
                 }
             }
     }

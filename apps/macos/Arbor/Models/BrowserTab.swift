@@ -8,6 +8,7 @@ enum BrowserPaneChromeCommand: Equatable {
     case redo
     case toggleSearch
     case quickLook
+    case quickDiff
     case goToFolder
 }
 
@@ -22,6 +23,12 @@ final class BrowserPane: Identifiable {
     var undoStack = ArborUndoStack()
     /// Per-pane search state (kept on the pane so searches continue in background tabs).
     let search = SearchSession()
+    /// Live selection mirrored by `FileBrowserView` for the Inspector Sidebar.
+    var selectedEntries: [FileEntry] = []
+    /// Total entries currently listed in this pane (for empty-selection folder summary).
+    var listingItemCount: Int = 0
+    /// Ambient Git status mirrored by `FileBrowserView`.
+    var gitSnapshot: GitRepoSnapshot?
 
     /// Bumped when the window toolbar wants the focused browser to run `pendingChromeCommand`.
     private(set) var chromeCommandToken = 0

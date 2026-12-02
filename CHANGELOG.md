@@ -11,6 +11,20 @@ in the same commit as each version bump — see [docs/RELEASES.md](docs/RELEASES
 
 ## [Unreleased]
 
+## [1.16.0] — 2026-12-02
+
+### Added
+
+- **Collapsible Preview / Inspector Sidebar (`⌘⇧P`) (`InspectorSidebarView`, `InspectorPreviewClassifier`)**:
+  - Native macOS trailing inspector panel toggled from **View → Show/Hide Inspector (`⌘⇧P`)** or the `sidebar.right` toolbar button (persists across launches and resizes smoothly from 240–420 pt)
+  - **Rich, debounced inline previews** (80 ms debounce + automatic task cancellation so arrow-key scrubbing stays 60 fps):
+    - **Images**: fast `CGImageSource` scaled thumbnails (no full-bitmap decode) + pixel dimensions (`W × H px`)
+    - **PDFs**: crisp page-1 `PDFKit` render + total page count
+    - **Source Code, Markdown & Plain Text**: language pill + scrollable bounded monospaced snippet (reads only the first 16 KB off-MainActor with binary NUL-byte rejection and UTF-8 boundary safety)
+    - **Folders & Packages**: crisp icon / Quick Look thumbnail + async recursive folder size (`FolderSizeCalculator`) with exact-byte tooltips
+  - **Four context-aware modes**: single-item preview + metadata + Git status pill + quick actions (`Preview`, `Diff HEAD`, `Copy Path`), multi-selection summary (file/folder breakdown, combined async size, `Quick Diff` for 2 local files, `Copy Paths`), current-folder overview when nothing is selected (item count, folder size, Git branch/status, SSH host badge, `Open Terminal`), and safe capability-gated remote SSH inspection
+- **Unit tests (`InspectorPreviewClassifierTests`)**: 3 new Swift test suites covering file classification, CRLF & multi-byte UTF-8 bounded snippet extraction, binary rejection, and metadata formatting (126 Swift tests + 21 Rust tests total)
+
 ## [1.15.0] — 2026-12-02
 
 ### Added

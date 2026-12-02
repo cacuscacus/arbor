@@ -32,6 +32,7 @@ let package = Package(
                 "FinderParityHelpers.swift",
                 "GitStatusParser.swift",
                 "SSHTransferAndTerminalHelpers.swift",
+                "InspectorPreviewClassifier.swift",
             ]
         ),
         .testTarget(
