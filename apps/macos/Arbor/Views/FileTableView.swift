@@ -395,10 +395,14 @@ private func fileDragItemProvider(
     // selection extending past the viewport can lose its off-screen rows on
     // an external drop. The icon view builds its dragging items from the
     // selection itself, so it always carries every selected file.
-    guard let url = FileProviderRegistry.shared.intrinsicLocalURL(for: entry.id) else {
-        return NSItemProvider()
+    if let url = FileProviderRegistry.shared.intrinsicLocalURL(for: entry.id) {
+        return FileDragPayload.provider(for: url)
     }
-    return FileDragPayload.provider(for: url)
+    let record = ArborDragItemRecord(
+        volumeID: entry.id.volumeID.rawValue,
+        path: entry.id.path
+    )
+    return FileDragPayload.provider(forRemoteRecord: record, name: entry.name)
 }
 
 extension View {
@@ -421,7 +425,7 @@ extension View {
     ) -> some View {
         if entry.isBrowsable {
             self.onDrop(
-                of: [.fileURL],
+                of: [.fileURL, FileDragPayload.arborItemUTType],
                 delegate: FolderDropDelegate(
                     destination: entry.id,
                     dragState: dragState,
@@ -445,7 +449,7 @@ extension View {
     ) -> some View {
         if let folder {
             self.onDrop(
-                of: [.fileURL],
+                of: [.fileURL, FileDragPayload.arborItemUTType],
                 delegate: FolderDropDelegate(
                     destination: folder,
                     dragState: dragState,

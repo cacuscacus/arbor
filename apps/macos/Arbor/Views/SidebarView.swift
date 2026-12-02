@@ -19,6 +19,7 @@ struct SidebarView: View {
     @State private var dropTargetIndex: Int?
     /// Favorite row highlighted as a *transfer* target (files dropped on it).
     @State private var transferTargetID: UUID?
+    @State private var sshDropTargetID: LocationID?
     @State private var transferErrorMessage: String?
     @State private var sshLocations = SSHLocationStore.shared
     @State private var volumesStore = MountedVolumesStore.shared
@@ -267,12 +268,13 @@ struct SidebarView: View {
 
     private func sshLocationRow(_ profile: SSHLocationProfile) -> some View {
         let isCurrent = profile.root == navigation.current
+        let isTransferTarget = sshDropTargetID == profile.id
         return Button {
             navigation.go(to: profile.root)
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "network")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(isTransferTarget ? Color.accentColor : Color.secondary)
                     .frame(width: 16)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(profile.displayName)
@@ -292,8 +294,43 @@ struct SidebarView: View {
         .buttonStyle(.plain)
         .background {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isCurrent ? Color.primary.opacity(0.08) : Color.clear)
+                .fill(
+                    isTransferTarget
+                        ? Color.accentColor.opacity(0.22)
+                        : (isCurrent ? Color.primary.opacity(0.08) : Color.clear)
+                )
         }
+        .overlay {
+            if isTransferTarget {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: 1.25)
+            }
+        }
+        .onDrop(
+            of: [.fileURL, FileDragPayload.arborItemUTType],
+            delegate: FolderDropDelegate(
+                destination: profile.root,
+                dragState: dragState,
+                isTargeted: Binding(
+                    get: { sshDropTargetID == profile.id },
+                    set: { targeted in
+                        if targeted {
+                            sshDropTargetID = profile.id
+                        } else if sshDropTargetID == profile.id {
+                            sshDropTargetID = nil
+                        }
+                    }
+                ),
+                onTransfer: { sources, dest, operation in
+                    guard let onTransferFiles else { return }
+                    Task { @MainActor in
+                        if let message = await onTransferFiles(sources, dest, operation) {
+                            transferErrorMessage = message
+                        }
+                    }
+                }
+            )
+        )
         .contextMenu {
             Button("Open in New Window") {
                 WindowLaunchCoordinator.openNewWindow(cloning: profile.root)
@@ -302,6 +339,11 @@ struct SidebarView: View {
                 Button("Open in Split") {
                     onOpenInSplit(profile.root)
                 }
+            }
+            Button("Open SSH Terminal Here") {
+                WorkspaceActions.openTerminal(
+                    context: ExecutionContext(workingDirectory: profile.root)
+                )
             }
             Divider()
             Button("Remove SSH Location", role: .destructive) {
@@ -350,7 +392,7 @@ struct SidebarView: View {
             return NSItemProvider(object: item.id.uuidString as NSString)
         }
         .onDrop(
-            of: [.text, .fileURL],
+            of: [.text, .fileURL, FileDragPayload.arborItemUTType],
             delegate: makeFavoriteDropDelegate(item: item, insertIndex: dropIndex)
         )
         .contextMenu {
@@ -362,17 +404,18 @@ struct SidebarView: View {
                     onOpenInSplit(item.itemRef)
                 }
             }
-            if FileProviderRegistry.shared.intrinsicLocalURL(for: item.itemRef) != nil {
-                Button("Open Terminal Here") {
-                    WorkspaceActions.openTerminal(
-                        context: ExecutionContext(workingDirectory: item.itemRef)
-                    )
+            let favoriteContext = ExecutionContext(workingDirectory: item.itemRef)
+            if favoriteContext.supportsTerminal {
+                Button(favoriteContext.supportsLocalExecution ? "Open Terminal Here" : "Open SSH Terminal Here") {
+                    WorkspaceActions.openTerminal(context: favoriteContext)
                 }
-                .help("Opens Terminal.app in this folder")
+                .help(favoriteContext.supportsLocalExecution
+                    ? "Opens Terminal.app in this folder"
+                    : "Opens Terminal.app connected via SSH to this folder")
+            }
+            if favoriteContext.supportsLocalExecution {
                 Button("Run Agent Here…") {
-                    AgentRunCoordinator.shared.presentRunAgent(
-                        context: ExecutionContext(workingDirectory: item.itemRef)
-                    )
+                    AgentRunCoordinator.shared.presentRunAgent(context: favoriteContext)
                 }
                 Button("Open in Cursor") {
                     WorkspaceActions.openInCursor(at: item.itemRef)
@@ -656,7 +699,9 @@ private struct SidebarFavoriteDropDelegate: DropDelegate {
     }
 
     private func carriesFiles(_ info: DropInfo) -> Bool {
-        !dragState.items.isEmpty || info.hasItemsConforming(to: [.fileURL])
+        !dragState.items.isEmpty
+            || info.hasItemsConforming(to: [.fileURL])
+            || info.hasItemsConforming(to: [FileDragPayload.arborItemUTType])
     }
 
     private func decision(_ info: DropInfo) -> SidebarDropDecision {
@@ -696,7 +741,8 @@ private struct SidebarFavoriteDropDelegate: DropDelegate {
     func dropUpdated(info: DropInfo) -> DropProposal? {
         DragAutoScrollController.shared.noteDropHover()
         if decision(info) == .transferFiles, transferTargetID == destination.id {
-            return DropProposal(operation: FileTransferOperation.fromModifierFlags.dropOperation)
+            let isCross = isCrossLocation(info: info)
+            return DropProposal(operation: FileTransferOperation.forDrag(isCrossLocation: isCross).dropOperation)
         }
         return reorderDelegate.dropUpdated(info: info)
     }
@@ -705,15 +751,31 @@ private struct SidebarFavoriteDropDelegate: DropDelegate {
         DragAutoScrollController.shared.endDragSession()
         if decision(info) == .transferFiles {
             transferTargetID = nil
-            let operation = FileTransferOperation.fromModifierFlags
             let items = dragState.items
             dragState.clear()
 
             if !items.isEmpty {
                 let filtered = items.filter { $0 != destination.itemRef }
                 guard !filtered.isEmpty else { return true }
+                let isCross = filtered.contains { isCrossPair(source: $0) }
+                let operation = FileTransferOperation.forDrag(isCrossLocation: isCross)
                 Task { @MainActor in
                     if let message = await onTransferFiles?(filtered, destination.itemRef, operation) {
+                        transferErrorMessage = message
+                    }
+                }
+                return true
+            }
+
+            let arborProviders = info.itemProviders(for: [FileDragPayload.arborItemUTType])
+            if !arborProviders.isEmpty {
+                Task { @MainActor in
+                    let refs = await Self.loadArborItemRefs(from: arborProviders)
+                        .filter { $0 != destination.itemRef }
+                    guard !refs.isEmpty else { return }
+                    let isCross = refs.contains { isCrossPair(source: $0) }
+                    let operation = FileTransferOperation.forDrag(isCrossLocation: isCross)
+                    if let message = await onTransferFiles?(refs, destination.itemRef, operation) {
                         transferErrorMessage = message
                     }
                 }
@@ -726,6 +788,8 @@ private struct SidebarFavoriteDropDelegate: DropDelegate {
                 let refs = await Self.loadItemRefs(from: providers)
                     .filter { $0 != destination.itemRef }
                 guard !refs.isEmpty else { return }
+                let isCross = refs.contains { isCrossPair(source: $0) }
+                let operation = FileTransferOperation.forDrag(isCrossLocation: isCross)
                 if let message = await onTransferFiles?(refs, destination.itemRef, operation) {
                     transferErrorMessage = message
                 }
@@ -733,6 +797,45 @@ private struct SidebarFavoriteDropDelegate: DropDelegate {
             return true
         }
         return reorderDelegate.performDrop(info: info)
+    }
+
+    private func isCrossLocation(info: DropInfo) -> Bool {
+        if let first = dragState.items.first {
+            return isCrossPair(source: first)
+        }
+        if info.hasItemsConforming(to: [FileDragPayload.arborItemUTType]) {
+            return true
+        }
+        return destination.itemRef.localURL == nil
+    }
+
+    private func isCrossPair(source: ItemRef) -> Bool {
+        CrossLocationTransferRoute.classify(
+            sourceIsLocal: source.localURL != nil,
+            destinationIsLocal: destination.itemRef.localURL != nil,
+            sameVolume: source.volumeID == destination.itemRef.volumeID
+        ).isCrossLocation
+    }
+
+    private static func loadArborItemRefs(from providers: [NSItemProvider]) async -> [ItemRef] {
+        await withCheckedContinuation { continuation in
+            let group = DispatchGroup()
+            let lock = NSLock()
+            var refs: [ItemRef] = []
+            for provider in providers {
+                group.enter()
+                provider.loadDataRepresentation(forTypeIdentifier: ArborDragItemRecord.typeIdentifier) { data, _ in
+                    defer { group.leave() }
+                    guard let data, let record = ArborDragItemRecord.decode(data) else { return }
+                    lock.lock()
+                    refs.append(ItemRef(volumeID: VolumeID(rawValue: record.volumeID), path: record.path))
+                    lock.unlock()
+                }
+            }
+            group.notify(queue: .main) {
+                continuation.resume(returning: refs)
+            }
+        }
     }
 
     private static func loadItemRefs(from providers: [NSItemProvider]) async -> [ItemRef] {

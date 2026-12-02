@@ -8,7 +8,7 @@ enum TerminalPreferences {
     static let followCwdKey = "arbor.terminal.followCwd"
 }
 
-/// Bottom/side terminal chrome: header controls + SwiftTerm PTY host.
+/// Bottom/side terminal chrome: header controls + SwiftTerm PTY host (local or SSH).
 struct TerminalPaneView: View {
     /// Focused browser pane execution target.
     let context: ExecutionContext
@@ -17,13 +17,13 @@ struct TerminalPaneView: View {
 
     var body: some View {
         Group {
-            if let cwd = context.intrinsicLocalDirectoryURL {
-                localTerminal(cwd: cwd)
+            if let target = context.target {
+                terminalBody(target: target)
             } else {
                 ContentUnavailableView(
                     "Terminal Unavailable",
                     systemImage: "terminal",
-                    description: Text("This location does not support local execution.")
+                    description: Text("This location does not support terminal execution.")
                 )
                 .overlay(alignment: .topTrailing) {
                     Button("Close") {
@@ -36,42 +36,55 @@ struct TerminalPaneView: View {
         .background(.background)
     }
 
-    private func localTerminal(cwd: URL) -> some View {
+    private func terminalBody(target: ExecutionTarget) -> some View {
         let bridge = EmbeddedTerminalBridge.shared
         return VStack(spacing: 0) {
-            header(cwd: cwd)
+            header(target: target)
             Divider()
             EmbeddedTerminalRepresentable(
-                cwd: cwd,
+                target: target,
                 followCwd: followCwd,
                 commandToken: bridge.enqueueToken,
                 consumeCommand: { bridge.consume() }
             )
-            .id(restartToken)
+            // Recreate the PTY on explicit Restart or when switching between
+            // Local ↔ SSH or between two different SSH connections.
+            .id("\(restartToken.uuidString)-\(target.sessionIdentity)")
             .padding(10)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black)
         }
     }
 
-    private func header(cwd: URL) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "terminal")
-                .foregroundStyle(.secondary)
-            Text("Terminal")
+    private func header(target: ExecutionTarget) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: target.remoteHostBadge == nil ? "terminal" : "network")
+                .foregroundStyle(target.remoteHostBadge == nil ? Color.secondary : Color.accentColor)
+            Text(target.remoteHostBadge == nil ? "Terminal" : "SSH Terminal")
                 .font(.headline)
-            Text(cwd.path)
+
+            if let hostBadge = target.remoteHostBadge {
+                Text(hostBadge)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .lineLimit(1)
+            }
+
+            Text(target.displayPath)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .help(cwd.path)
+                .help(target.displayPath)
 
             Spacer(minLength: 8)
 
             Toggle("Follow Folder", isOn: $followCwd)
                 .toggleStyle(.checkbox)
-                .help("When the browser navigates, cd the shell into the new folder")
+                .help("When the browser navigates within this host, cd the shell into the new folder")
 
             Button("Copy Output") {
                 _ = EmbeddedTerminalBridge.shared.copyBufferToPasteboard()
@@ -97,7 +110,7 @@ struct TerminalPaneView: View {
 // MARK: - SwiftTerm host
 
 private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
-    let cwd: URL
+    let target: ExecutionTarget
     let followCwd: Bool
     let commandToken: UUID
     let consumeCommand: () -> String?
@@ -110,7 +123,7 @@ private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
         let view = LocalProcessTerminalView(frame: CGRect(x: 0, y: 0, width: 640, height: 200))
         view.autoresizingMask = [.width, .height]
         view.processDelegate = context.coordinator
-        context.coordinator.attach(view: view, cwd: cwd)
+        context.coordinator.attach(view: view, target: target)
         EmbeddedTerminalBridge.shared.bufferTextProvider = { [weak view] in
             guard let view else { return nil }
             let data = view.getTerminal().getBufferAsData()
@@ -121,9 +134,8 @@ private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
 
     func updateNSView(_ nsView: LocalProcessTerminalView, context: Context) {
         context.coordinator.followCwd = followCwd
-        // `.id(restartToken)` recreates the view for Restart; here only follow-cwd updates apply.
         if followCwd {
-            context.coordinator.followDirectoryIfNeeded(view: nsView, cwd: cwd)
+            context.coordinator.followDirectoryIfNeeded(view: nsView, target: target)
         }
         context.coordinator.deliverPendingCommandIfNeeded(
             view: nsView,
@@ -139,7 +151,6 @@ private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
 
     static func dismantleNSView(_ nsView: LocalProcessTerminalView, coordinator: Coordinator) {
         if EmbeddedTerminalBridge.shared.bufferTextProvider != nil {
-            // Clear only if this view was the provider (best-effort).
             EmbeddedTerminalBridge.shared.bufferTextProvider = nil
         }
         nsView.terminate()
@@ -148,35 +159,36 @@ private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
 
     final class Coordinator: NSObject, LocalProcessTerminalViewDelegate {
         var followCwd = true
-        /// Last directory the shell was told to use (start or `cd`).
-        var shellCwd: URL?
-        private var requestedCwd: URL?
+        /// Last directory path the shell was told to use (start or `cd`).
+        var shellPath: String?
+        private var requestedTarget: ExecutionTarget?
         private var didStart = false
         private var lastCommandToken: UUID?
 
-        func attach(view: LocalProcessTerminalView, cwd: URL) {
-            requestedCwd = cwd.standardizedFileURL
+        func attach(view: LocalProcessTerminalView, target: ExecutionTarget) {
+            requestedTarget = target
             // Start after layout so the PTY gets a non-zero size.
             DispatchQueue.main.async { [weak self, weak view] in
                 guard let self, let view else { return }
-                self.startIfNeeded(view: view, cwd: cwd)
+                self.startIfNeeded(view: view, target: target)
             }
         }
 
-        func startIfNeeded(view: LocalProcessTerminalView, cwd: URL) {
+        func startIfNeeded(view: LocalProcessTerminalView, target: ExecutionTarget) {
             guard !didStart else { return }
             didStart = true
-            launch(view: view, cwd: cwd)
+            launch(view: view, target: target)
         }
 
-        func followDirectoryIfNeeded(view: LocalProcessTerminalView, cwd: URL) {
-            requestedCwd = cwd.standardizedFileURL
-            guard shellCwd?.standardizedFileURL != cwd.standardizedFileURL else { return }
+        func followDirectoryIfNeeded(view: LocalProcessTerminalView, target: ExecutionTarget) {
+            requestedTarget = target
+            let nextPath = normalizedPath(for: target)
+            guard shellPath != nextPath else { return }
             guard view.process.running else {
-                startIfNeeded(view: view, cwd: cwd)
+                startIfNeeded(view: view, target: target)
                 return
             }
-            sendCd(view: view, to: cwd)
+            sendCd(view: view, to: target)
         }
 
         func deliverPendingCommandIfNeeded(
@@ -191,29 +203,55 @@ private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
             // Wait briefly for a freshly shown PTY / interactive shell to accept input.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak view] in
                 guard let self, let view else { return }
-                guard let cwd = self.shellCwd ?? self.requestedCwd else { return }
-                self.startIfNeeded(view: view, cwd: cwd)
+                guard let target = self.requestedTarget else { return }
+                self.startIfNeeded(view: view, target: target)
                 guard let data = command.data(using: .utf8) else { return }
                 view.process.send(data: Array(data)[...])
             }
         }
 
-        private func launch(view: LocalProcessTerminalView, cwd: URL) {
-            let directory = cwd.standardizedFileURL
-            shellCwd = directory
-            // Login + interactive so ~/.zprofile (Homebrew `brew shellenv`) loads —
-            // GUI apps inherit a stripped PATH; non-login `zsh -i` alone often lacks brew.
-            view.startProcess(
-                executable: Self.userShell,
-                args: ["-il"],
-                environment: Self.augmentedEnvironment(),
-                execName: nil,
-                currentDirectory: directory.path
-            )
+        private func launch(view: LocalProcessTerminalView, target: ExecutionTarget) {
+            switch target {
+            case .local(let cwd):
+                let directory = cwd.standardizedFileURL
+                shellPath = directory.path
+                // Login + interactive so ~/.zprofile (Homebrew `brew shellenv`) loads —
+                // GUI apps inherit a stripped PATH; non-login `zsh -i` alone often lacks brew.
+                view.startProcess(
+                    executable: Self.userShell,
+                    args: ["-il"],
+                    environment: Self.augmentedEnvironment(includeAskpass: false),
+                    execName: nil,
+                    currentDirectory: directory.path
+                )
+
+            case .remote(let profile, let path):
+                let normalized = SSHCommandBuilder.normalizedRemotePath(path)
+                shellPath = normalized
+                let endpointKind: SSHCommandBuilder.EndpointKind
+                switch profile.endpoint {
+                case .openSSHConfigAlias(let alias):
+                    endpointKind = .alias(alias)
+                case .direct(let host, let user, let port):
+                    endpointKind = .direct(host: host, user: user, port: port)
+                }
+                let args = SSHCommandBuilder.interactiveSSHArguments(
+                    endpoint: endpointKind,
+                    identityFile: profile.identityFile,
+                    remotePath: normalized
+                )
+                view.startProcess(
+                    executable: "/usr/bin/ssh",
+                    args: args,
+                    environment: Self.augmentedEnvironment(includeAskpass: true),
+                    execName: nil,
+                    currentDirectory: FileManager.default.homeDirectoryForCurrentUser.path
+                )
+            }
         }
 
         /// Inherit Arbor's environment and ensure common tool prefixes are on PATH.
-        private static func augmentedEnvironment() -> [String] {
+        private static func augmentedEnvironment(includeAskpass: Bool) -> [String] {
             var env = ProcessInfo.processInfo.environment
             let extras = [
                 "/opt/homebrew/bin",
@@ -228,14 +266,33 @@ private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
                 parts.insert(prefix, at: 0)
             }
             env["PATH"] = parts.joined(separator: ":")
+            if includeAskpass {
+                // Keep interactive PTY prompts working while still letting
+                // SSH_AUTH_SOCK / agent and configured keys authenticate cleanly.
+                env["TERM"] = env["TERM"] ?? "xterm-256color"
+            }
             return env.map { "\($0.key)=\($0.value)" }
         }
 
-        private func sendCd(view: LocalProcessTerminalView, to cwd: URL) {
-            let directory = cwd.standardizedFileURL
-            shellCwd = directory
-            let escaped = Self.shellEscape(directory.path)
-            let command = "cd \(escaped)\n"
+        private func normalizedPath(for target: ExecutionTarget) -> String {
+            switch target {
+            case .local(let url):
+                return url.standardizedFileURL.path
+            case .remote(_, let path):
+                return SSHCommandBuilder.normalizedRemotePath(path)
+            }
+        }
+
+        private func sendCd(view: LocalProcessTerminalView, to target: ExecutionTarget) {
+            let nextPath = normalizedPath(for: target)
+            shellPath = nextPath
+            let command: String
+            switch target {
+            case .local:
+                command = "cd \(Self.shellEscape(nextPath))\n"
+            case .remote:
+                command = SSHCommandBuilder.remoteCdCommand(path: nextPath)
+            }
             guard let data = command.data(using: .utf8) else { return }
             view.process.send(data: Array(data)[...])
         }
@@ -251,7 +308,7 @@ private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
 
         /// Single-quote escape safe for `cd '…'`.
         static func shellEscape(_ path: String) -> String {
-            "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+            SSHCommandBuilder.shellQuote(path)
         }
 
         // MARK: LocalProcessTerminalViewDelegate
@@ -262,7 +319,9 @@ private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
 
         func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
             guard let directory else { return }
-            shellCwd = URL(fileURLWithPath: directory, isDirectory: true)
+            if case .local = requestedTarget {
+                shellPath = URL(fileURLWithPath: directory, isDirectory: true).standardizedFileURL.path
+            }
         }
 
         func processTerminated(source: TerminalView, exitCode: Int32?) {

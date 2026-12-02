@@ -85,7 +85,7 @@ struct IconCollectionView<MenuContent: View, EmptyMenu: View>: NSViewRepresentab
         coordinator.syncGitSnapshot(gitSnapshot)
         coordinator.reload(entries: entries, preserveSelection: false)
         FileIcon.prefetch(items: entries.map(\.id), size: iconMetrics.iconPoints)
-        collection.registerForDraggedTypes([.fileURL])
+        collection.registerForDraggedTypes([.fileURL, FileDragPayload.arborItemPasteboardType])
         return scroll
     }
 
@@ -503,9 +503,19 @@ final class IconCollectionCoordinator: NSObject, NSCollectionViewDataSource, NSC
             proposedDropIndexPath.pointee = IndexPath(item: index, section: 0) as NSIndexPath
         }
         proposedDropOperation.pointee = .on
-        return draggingInfo.draggingSourceOperationMask.intersection(
-            NSEvent.modifierFlags.contains(.option) ? .copy : .move
-        )
+        let items = Self.readDraggedItems(from: draggingInfo.draggingPasteboard)
+        let target = entries[index].id
+        let isCross = items.contains { source in
+            CrossLocationTransferRoute.classify(
+                sourceIsLocal: source.localURL != nil,
+                destinationIsLocal: target.localURL != nil,
+                sameVolume: source.volumeID == target.volumeID
+            ).isCrossLocation
+        }
+        let op = FileTransferOperation.forDrag(isCrossLocation: isCross)
+        let desired: NSDragOperation = op == .copy ? .copy : .move
+        let intersected = draggingInfo.draggingSourceOperationMask.intersection(desired)
+        return intersected.isEmpty ? draggingInfo.draggingSourceOperationMask.intersection([.copy, .move]) : intersected
     }
 
     func collectionView(
@@ -538,20 +548,32 @@ final class IconCollectionCoordinator: NSObject, NSCollectionViewDataSource, NSC
               entries[indexPath.item].isBrowsable
         else { return false }
 
-        let urls = Self.readFileURLs(from: draggingInfo.draggingPasteboard)
-        DragDebugLog.log("icon.accept index=\(indexPath.item) urls=\(urls.map(\.lastPathComponent))")
-        guard !urls.isEmpty else { return false }
-        let copy = NSEvent.modifierFlags.contains(.option)
-            || draggingInfo.draggingSourceOperationMask.contains(.copy)
-        dropItems(urls.map(LocalFileLocation.item(for:)), onto: entries[indexPath.item], copy: copy)
+        let items = Self.readDraggedItems(from: draggingInfo.draggingPasteboard)
+        DragDebugLog.log("icon.accept index=\(indexPath.item) items=\(items.map(\.name))")
+        guard !items.isEmpty else { return false }
+        let target = entries[indexPath.item]
+        let isCross = items.contains { source in
+            CrossLocationTransferRoute.classify(
+                sourceIsLocal: source.localURL != nil,
+                destinationIsLocal: target.id.localURL != nil,
+                sameVolume: source.volumeID == target.id.volumeID
+            ).isCrossLocation
+        }
+        let copy = FileTransferOperation.forDrag(isCrossLocation: isCross) == .copy
+        dropItems(items, onto: target, copy: copy)
         return true
     }
 
-    private static func readFileURLs(from pasteboard: NSPasteboard) -> [URL] {
+    private static func readDraggedItems(from pasteboard: NSPasteboard) -> [ItemRef] {
         guard let items = pasteboard.pasteboardItems else { return [] }
         return items.compactMap { item in
+            if let data = item.data(forType: FileDragPayload.arborItemPasteboardType),
+               let record = ArborDragItemRecord.decode(data)
+            {
+                return ItemRef(volumeID: VolumeID(rawValue: record.volumeID), path: record.path)
+            }
             if let str = item.string(forType: .fileURL), let url = URL(string: str) {
-                return url
+                return LocalFileLocation.item(for: url)
             }
             return nil
         }
@@ -588,7 +610,7 @@ final class IconCollectionNSView: NSCollectionView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         wantsLayer = true
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes([.fileURL, FileDragPayload.arborItemPasteboardType])
         applyTopSpacer()
     }
 
@@ -1104,22 +1126,35 @@ class IconCollectionItem: NSCollectionViewItem, NSTextFieldDelegate, NSDraggingS
             DragDebugLog.log("icon.dragStart aborted (no entry/actions/event)")
             return
         }
-        let urls = actions.beginDrag(anchor: entry).compactMap {
-            FileProviderRegistry.shared.intrinsicLocalURL(for: $0)
+        let items = actions.beginDrag(anchor: entry)
+        let urls = items.compactMap { FileProviderRegistry.shared.intrinsicLocalURL(for: $0) }
+        let draggingItems: [NSDraggingItem]
+        if urls.count == items.count, !urls.isEmpty {
+            DragDebugLog.log("icon.dragStart local entry=\(entry.name) urls=\(urls.map(\.lastPathComponent))")
+            draggingItems = FileDragPayload.draggingItems(
+                for: urls,
+                frame: iconView.frame,
+                contents: iconView.image
+            )
+        } else if !items.isEmpty {
+            let records = items.map {
+                ArborDragItemRecord(volumeID: $0.volumeID.rawValue, path: $0.path)
+            }
+            DragDebugLog.log("icon.dragStart remote entry=\(entry.name) count=\(records.count)")
+            draggingItems = FileDragPayload.draggingItems(
+                forRemoteRecords: records,
+                frame: iconView.frame,
+                contents: iconView.image
+            )
+        } else {
+            return
         }
-        DragDebugLog.log("icon.dragStart entry=\(entry.name) urls=\(urls.map(\.lastPathComponent))")
-        guard !urls.isEmpty else { return }
-        let draggingItems = FileDragPayload.draggingItems(
-            for: urls,
-            frame: iconView.frame,
-            contents: iconView.image
-        )
         DragAutoScrollController.shared.beginDragSession(in: collectionView?.enclosingScrollView)
         view.beginDraggingSession(with: draggingItems, event: event, source: self)
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        NSEvent.modifierFlags.contains(.option) ? .copy : .move
+        [.copy, .move]
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {

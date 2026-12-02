@@ -728,7 +728,7 @@ private struct LocalFileBrowserView: View {
             .contentShape(Rectangle())
             .contextMenu { emptySpaceContextMenu }
             .onDrop(
-                of: [.fileURL],
+                of: [.fileURL, FileDragPayload.arborItemUTType],
                 delegate: FolderDropDelegate(
                     destination: navigation.current,
                     dragState: dragState,
@@ -968,11 +968,15 @@ private struct LocalFileBrowserView: View {
                 Divider()
             }
             let context = ExecutionContext(workingDirectory: navigation.current)
-            if context.supportsLocalExecution {
-                Button("Open Terminal Here") {
+            if context.supportsTerminal {
+                Button(context.supportsLocalExecution ? "Open Terminal Here" : "Open SSH Terminal Here") {
                     WorkspaceActions.openTerminal(context: context)
                 }
-                .help("Opens Terminal.app in this folder")
+                .help(context.supportsLocalExecution
+                    ? "Opens Terminal.app in this folder"
+                    : "Opens Terminal.app connected via SSH to this folder")
+            }
+            if context.supportsLocalExecution {
                 Button("Run Agent Here…") {
                     AgentRunCoordinator.shared.presentRunAgent(context: context)
                 }
@@ -1118,16 +1122,21 @@ private struct LocalFileBrowserView: View {
 
         Divider()
 
-        if localURLs.count == targets.count {
-            Button("Open Terminal Here") {
+        let terminalContext = WorkspaceActions.executionContext(for: targets)
+        if terminalContext.supportsTerminal {
+            Button(localURLs.count == targets.count ? "Open Terminal Here" : "Open SSH Terminal Here") {
                 commitContextSelection(anchor: anchor)
                 let resolved = previewTargets(for: anchor)
                 WorkspaceActions.openTerminal(
                     context: WorkspaceActions.executionContext(for: resolved)
                 )
             }
-            .help(targets.count > 1 ? "Opens at the shared folder for this selection" : "Opens Terminal.app in this folder")
+            .help(localURLs.count == targets.count
+                ? (targets.count > 1 ? "Opens at the shared folder for this selection" : "Opens Terminal.app in this folder")
+                : "Opens Terminal.app connected via SSH to this remote folder")
+        }
 
+        if localURLs.count == targets.count {
             Button("Run Agent Here…") {
                 commitContextSelection(anchor: anchor)
                 let resolved = previewTargets(for: anchor)

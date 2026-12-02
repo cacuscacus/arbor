@@ -21,12 +21,17 @@ use std::{
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use futures_util::{pin_mut, StreamExt};
-use openssh_sftp_client::{metadata::MetaData, Sftp, SftpOptions};
+use openssh_sftp_client::{
+    metadata::{MetaData, Permissions},
+    Sftp, SftpOptions,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
 const MAX_REMOVE_DEPTH: u32 = 64;
+const TRANSFER_CHUNK_SIZE: usize = 128 * 1024;
 
 #[derive(Debug)]
 struct ConnectionOptions {
@@ -68,6 +73,16 @@ enum Operation {
         is_directory: bool,
         #[serde(default)]
         recursive: bool,
+    },
+    UploadFile {
+        local_path: String,
+        remote_path: String,
+        #[serde(default)]
+        permissions: Option<u32>,
+    },
+    DownloadFile {
+        remote_path: String,
+        local_path: String,
     },
     Ping,
 }
@@ -268,7 +283,7 @@ async fn main() -> Result<()> {
         }
 
         let response = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => match execute(&mut fs, request.operation).await {
+            Ok(request) => match execute(&sftp, &mut fs, request.operation).await {
                 Ok(result) => Response {
                     id: request.id,
                     result: Some(result),
@@ -300,7 +315,11 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn execute(fs: &mut openssh_sftp_client::fs::Fs, operation: Operation) -> Result<Value> {
+async fn execute(
+    sftp: &Sftp,
+    fs: &mut openssh_sftp_client::fs::Fs,
+    operation: Operation,
+) -> Result<Value> {
     debug_log(&format!("execute: {operation:?}"));
     match operation {
         Operation::List { path } => {
@@ -363,8 +382,112 @@ async fn execute(fs: &mut openssh_sftp_client::fs::Fs, operation: Operation) -> 
             }
             Ok(json!({}))
         }
-        Operation::Ping => Ok(json!({ "protocol": 1 })),
+        Operation::UploadFile {
+            local_path,
+            remote_path,
+            permissions,
+        } => {
+            let bytes = upload_file(sftp, &local_path, &remote_path, permissions).await?;
+            Ok(json!({ "bytes": bytes }))
+        }
+        Operation::DownloadFile {
+            remote_path,
+            local_path,
+        } => {
+            let bytes = download_file(sftp, &remote_path, &local_path).await?;
+            Ok(json!({ "bytes": bytes }))
+        }
+        Operation::Ping => Ok(json!({ "protocol": 2 })),
     }
+}
+
+async fn upload_file(
+    sftp: &Sftp,
+    local_path: &str,
+    remote_path: &str,
+    permissions: Option<u32>,
+) -> Result<u64> {
+    let mut local = tokio::fs::File::open(local_path)
+        .await
+        .with_context(|| format!("failed to open local file {local_path}"))?;
+    let mut remote = sftp
+        .create(remote_path)
+        .await
+        .with_context(|| format!("failed to create remote file {remote_path}"))?;
+
+    let mut buffer = vec![0u8; TRANSFER_CHUNK_SIZE];
+    let mut total: u64 = 0;
+    loop {
+        let read = local
+            .read(&mut buffer)
+            .await
+            .with_context(|| format!("failed to read local file {local_path}"))?;
+        if read == 0 {
+            break;
+        }
+        remote
+            .write_all(&buffer[..read])
+            .await
+            .with_context(|| format!("failed to write remote file {remote_path}"))?;
+        total += read as u64;
+    }
+
+    if let Some(mode) = permissions {
+        let _ = remote.set_permissions(permissions_from_mode(mode)).await;
+    }
+    remote
+        .close()
+        .await
+        .with_context(|| format!("failed to close remote file {remote_path}"))?;
+    Ok(total)
+}
+
+async fn download_file(sftp: &Sftp, remote_path: &str, local_path: &str) -> Result<u64> {
+    let mut remote = sftp
+        .open(remote_path)
+        .await
+        .with_context(|| format!("failed to open remote file {remote_path}"))?;
+    let remote_mode = remote
+        .metadata()
+        .await
+        .ok()
+        .and_then(|meta| meta.permissions())
+        .map(permission_bits);
+
+    let mut local = tokio::fs::File::create(local_path)
+        .await
+        .with_context(|| format!("failed to create local file {local_path}"))?;
+
+    let mut buffer = Default::default();
+    let mut total: u64 = 0;
+    let stream_result: Result<()> = async {
+        while let Some(mut chunk) = remote.read(TRANSFER_CHUNK_SIZE as u32, buffer).await? {
+            local.write_all(&chunk).await?;
+            total += chunk.len() as u64;
+            chunk.clear();
+            buffer = chunk;
+        }
+        local.flush().await?;
+        Ok(())
+    }
+    .await;
+
+    let close_result = remote.close().await;
+    drop(local);
+
+    if let Err(error) = stream_result {
+        let _ = tokio::fs::remove_file(local_path).await;
+        return Err(error).with_context(|| format!("failed to download {remote_path}"));
+    }
+    close_result.with_context(|| format!("failed to close remote file {remote_path}"))?;
+
+    #[cfg(unix)]
+    if let Some(mode) = remote_mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(local_path, std::fs::Permissions::from_mode(mode & 0o777));
+    }
+
+    Ok(total)
 }
 
 /// Depth-first recursive delete. Symlinks are removed without following.
@@ -409,6 +532,23 @@ fn entry_value(name: String, metadata: MetaData) -> Entry {
         modified: metadata.modified().map(|time| time.into_raw()),
         permissions: metadata.permissions().map(permission_bits),
     }
+}
+
+fn permissions_from_mode(mode: u32) -> Permissions {
+    let mut perm = Permissions::default();
+    perm.set_suid(mode & 0o4000 != 0);
+    perm.set_sgid(mode & 0o2000 != 0);
+    perm.set_vtx(mode & 0o1000 != 0);
+    perm.set_read_by_owner(mode & 0o400 != 0);
+    perm.set_write_by_owner(mode & 0o200 != 0);
+    perm.set_execute_by_owner(mode & 0o100 != 0);
+    perm.set_read_by_group(mode & 0o040 != 0);
+    perm.set_write_by_group(mode & 0o020 != 0);
+    perm.set_execute_by_group(mode & 0o010 != 0);
+    perm.set_read_by_other(mode & 0o004 != 0);
+    perm.set_write_by_other(mode & 0o002 != 0);
+    perm.set_execute_by_other(mode & 0o001 != 0);
+    perm
 }
 
 fn permission_bits(permissions: openssh_sftp_client::metadata::Permissions) -> u32 {
@@ -542,6 +682,41 @@ mod tests {
         .unwrap();
         match request.operation {
             Operation::Remove { recursive, .. } => assert!(!recursive),
+            other => panic!("unexpected operation: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_upload_and_download_requests() {
+        let upload: Request = serde_json::from_str(
+            r#"{"id":10,"method":"upload_file","local_path":"/tmp/a.txt","remote_path":"/srv/a.txt","permissions":420}"#,
+        )
+        .unwrap();
+        match upload.operation {
+            Operation::UploadFile {
+                local_path,
+                remote_path,
+                permissions,
+            } => {
+                assert_eq!(local_path, "/tmp/a.txt");
+                assert_eq!(remote_path, "/srv/a.txt");
+                assert_eq!(permissions, Some(0o644));
+            }
+            other => panic!("unexpected operation: {other:?}"),
+        }
+
+        let download: Request = serde_json::from_str(
+            r#"{"id":11,"method":"download_file","remote_path":"/srv/b.bin","local_path":"/tmp/b.bin"}"#,
+        )
+        .unwrap();
+        match download.operation {
+            Operation::DownloadFile {
+                remote_path,
+                local_path,
+            } => {
+                assert_eq!(remote_path, "/srv/b.bin");
+                assert_eq!(local_path, "/tmp/b.bin");
+            }
             other => panic!("unexpected operation: {other:?}"),
         }
     }

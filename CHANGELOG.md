@@ -11,6 +11,20 @@ in the same commit as each version bump — see [docs/RELEASES.md](docs/RELEASES
 
 ## [Unreleased]
 
+## [1.15.0] — 2026-12-02
+
+### Added
+
+- **Cross-location Local ↔ SSH & SSH ↔ SSH Transfers (Phase 6c)**:
+  - **Streaming SFTP uploads & downloads (`arbor-sftp-helper` v2 protocol)**: new `upload_file` and `download_file` RPCs stream files directly between disk and SFTP in 128 KB chunks (no base64 buffering), preserve POSIX file permissions, and remove partial local files on error
+  - **Full recursive file & folder transfers (`FileTransferService`)**: supports **Local → SSH** upload, **SSH → Local** download, **SSH → SSH** copy/move (same-host duplicate and cross-host relay via an isolated `0700` staging directory), live progress in the floating **Transfer Progress HUD** (`Uploading…` / `Downloading…` / `Copying Remotely…`) with Cancel support, collision-safe unique naming, and **safe cross-location Move** (copy → verify destination & byte size → delete source; source stays intact on mismatch or cancellation)
+  - **Cross-location Drag-and-Drop & Clipboard (`FileDragPayload`, `FolderDropDelegate`, `IconCollectionView`, `SidebarView`)**: custom `cacus.arbor.item-ref` drag UTType lets you drag remote items across split panes, breadcrumbs, and sidebar favorites, and drag local/Finder files directly onto any SSH pane or SSH sidebar location; cross-location drags default to **Copy** (green `+` badge) and only Move when holding `⌘` (or using `⌘X`/`⌘V` / `⌘⌥V`)
+- **Embedded & External Remote SSH Terminal (Phase 6d)**:
+  - **In-window SSH terminal (`TerminalPaneView`, `ExecutionContext`, `SSHCommandBuilder`)**: toggling the embedded terminal (`⌘J`) while focused on an SSH pane spawns `/usr/bin/ssh -tt` (preserving `StrictHostKeyChecking=yes`, OpenSSH aliases, `IdentityFile` + `IdentitiesOnly=yes`, custom ports, and ssh-agent) directly in the remote folder with a clear host badge pill in the header
+  - **Follow Folder per host**: navigating folders within the same SSH connection sends POSIX-quoted `cd -- '<path>'` to the live remote shell; switching between Local ↔ SSH or across different SSH hosts cleanly switches the PTY session without leaking commands across hosts
+  - **Open SSH Terminal Here**: right-click an SSH folder, empty space, SSH sidebar location, or remote favorite to launch `Terminal.app` straight into that remote host and directory
+- **Unit tests (`SSHTransferAndTerminalTests`, `arbor-sftp-helper`)**: 5 new Swift tests + 1 new Rust test covering transfer route classification, cross-location drag policy, `ArborDragItemRecord` drag codec, and POSIX-safe SSH command & `cd` generation (123 Swift tests + 21 Rust tests total)
+
 ## [1.14.0] — 2026-12-02
 
 ### Added

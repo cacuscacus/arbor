@@ -13,6 +13,18 @@ enum FileTransferOperation {
         NSEvent.modifierFlags.contains(.option) ? .copy : .move
     }
 
+    /// Cross-location drags (Local ↔ SSH or SSH A ↔ SSH B) default to Copy
+    /// unless Command is held; same-location drags default to Move unless Option is held.
+    static func forDrag(isCrossLocation: Bool) -> FileTransferOperation {
+        let flags = NSEvent.modifierFlags
+        let shouldCopy = CrossLocationOperationPolicy.shouldCopyOnDrag(
+            isCrossLocation: isCrossLocation,
+            optionPressed: flags.contains(.option),
+            commandPressed: flags.contains(.command)
+        )
+        return shouldCopy ? .copy : .move
+    }
+
     var dropOperation: DropOperation {
         switch self {
         case .move: return .move
@@ -467,14 +479,14 @@ struct FolderDropDelegate: DropDelegate {
     func dropUpdated(info: DropInfo) -> DropProposal? {
         onDropTargetChange?(resolveDestination?() ?? destination)
         DragAutoScrollController.shared.noteDropHover()
-        return DropProposal(operation: FileTransferOperation.fromModifierFlags.dropOperation)
+        let isCross = isCrossLocationDrag(info: info, destination: effectiveDestination)
+        return DropProposal(operation: FileTransferOperation.forDrag(isCrossLocation: isCross).dropOperation)
     }
 
     func performDrop(info: DropInfo) -> Bool {
         isTargeted?.wrappedValue = false
         onDropTargetChange?(nil)
         DragAutoScrollController.shared.endDragSession()
-        let operation = FileTransferOperation.fromModifierFlags
         let destination = effectiveDestination
         DragDebugLog.log("drop.perform destination=\(destination.path) pane=\(self.destination.path) items=\(dragState.items.count)")
         let items = dragState.items
@@ -483,7 +495,35 @@ struct FolderDropDelegate: DropDelegate {
             $0 != destination
         }
         if !filtered.isEmpty {
+            let isCross = filtered.contains { isCrossLocationPair(source: $0, destination: destination) }
+            let operation = FileTransferOperation.forDrag(isCrossLocation: isCross)
             onTransfer(filtered, destination, operation)
+            return true
+        }
+
+        let arborProviders = info.itemProviders(for: [FileDragPayload.arborItemUTType])
+        if !arborProviders.isEmpty {
+            let group = DispatchGroup()
+            let lock = NSLock()
+            var loaded: [ItemRef] = []
+            for provider in arborProviders {
+                group.enter()
+                provider.loadDataRepresentation(forTypeIdentifier: ArborDragItemRecord.typeIdentifier) { data, _ in
+                    defer { group.leave() }
+                    guard let data, let record = ArborDragItemRecord.decode(data) else { return }
+                    let ref = ItemRef(volumeID: VolumeID(rawValue: record.volumeID), path: record.path)
+                    lock.lock()
+                    loaded.append(ref)
+                    lock.unlock()
+                }
+            }
+            group.notify(queue: .main) {
+                let valid = loaded.filter { $0 != destination }
+                guard !valid.isEmpty else { return }
+                let isCross = valid.contains { isCrossLocationPair(source: $0, destination: destination) }
+                let operation = FileTransferOperation.forDrag(isCrossLocation: isCross)
+                onTransfer(valid, destination, operation)
+            }
             return true
         }
 
@@ -505,9 +545,30 @@ struct FolderDropDelegate: DropDelegate {
         group.notify(queue: .main) {
             let external = loaded.filter { $0 != destination }
             guard !external.isEmpty else { return }
+            let isCross = external.contains { isCrossLocationPair(source: $0, destination: destination) }
+            let operation = FileTransferOperation.forDrag(isCrossLocation: isCross)
             onTransfer(external, destination, operation)
         }
         return true
+    }
+
+    private func isCrossLocationDrag(info: DropInfo, destination: ItemRef) -> Bool {
+        if let first = dragState.items.first {
+            return isCrossLocationPair(source: first, destination: destination)
+        }
+        if info.hasItemsConforming(to: [FileDragPayload.arborItemUTType]) {
+            return true
+        }
+        // External Finder `.fileURL` dropped onto a remote SSH destination is an upload.
+        return destination.localURL == nil
+    }
+
+    private func isCrossLocationPair(source: ItemRef, destination: ItemRef) -> Bool {
+        CrossLocationTransferRoute.classify(
+            sourceIsLocal: source.localURL != nil,
+            destinationIsLocal: destination.localURL != nil,
+            sameVolume: source.volumeID == destination.volumeID
+        ).isCrossLocation
     }
 }
 

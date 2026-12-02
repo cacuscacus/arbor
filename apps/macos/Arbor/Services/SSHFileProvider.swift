@@ -216,6 +216,51 @@ struct SSHFileProvider: FileProvider, Sendable {
         }
     }
 
+    /// Streams a local file to `remoteItem` on this SSH connection.
+    nonisolated func uploadFile(
+        fromLocalURL localURL: URL,
+        to remoteItem: ItemRef,
+        permissions: UInt32?
+    ) async throws -> UInt64 {
+        try validate(remoteItem)
+        do {
+            let connection = await SSHTransportPool.shared.connection(for: profile)
+            return try await connection.uploadFile(
+                localPath: localURL.path,
+                remotePath: remoteItem.path,
+                permissions: permissions
+            )
+        } catch {
+            throw map(error, item: remoteItem)
+        }
+    }
+
+    /// Streams a remote file at `remoteItem` down to `localURL`.
+    nonisolated func downloadFile(
+        from remoteItem: ItemRef,
+        toLocalURL localURL: URL
+    ) async throws -> UInt64 {
+        try validate(remoteItem)
+        do {
+            let connection = await SSHTransportPool.shared.connection(for: profile)
+            return try await connection.downloadFile(
+                remotePath: remoteItem.path,
+                localPath: localURL.path
+            )
+        } catch {
+            throw map(error, item: remoteItem)
+        }
+    }
+
+    /// Picks a collision-safe destination path inside `directory` on this SSH volume.
+    nonisolated func uniqueDestination(
+        in directory: ItemRef,
+        preferredName: String
+    ) async throws -> ItemRef {
+        try validate(directory)
+        return try await uniqueDestination(for: directory.appending(component: preferredName))
+    }
+
     nonisolated private func validate(_ item: ItemRef) throws {
         guard item.volumeID == profile.volumeID else {
             throw FileProviderError.unsupportedVolume(item.volumeID)

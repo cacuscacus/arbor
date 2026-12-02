@@ -260,8 +260,40 @@ enum WorkspaceActions {
     }
 
     static func openTerminal(context: ExecutionContext) {
-        guard let directory = context.intrinsicLocalDirectoryURL else { return }
-        openTerminal(at: directory)
+        switch context.target {
+        case .local(let directory):
+            openTerminal(at: directory)
+        case .remote(let profile, let path):
+            openRemoteTerminal(profile: profile, path: path)
+        case nil:
+            return
+        }
+    }
+
+    /// Opens Terminal.app connected directly via `ssh -tt` to `profile` in `path`.
+    static func openRemoteTerminal(profile: SSHLocationProfile, path: String) {
+        let endpointKind: SSHCommandBuilder.EndpointKind
+        switch profile.endpoint {
+        case .openSSHConfigAlias(let alias):
+            endpointKind = .alias(alias)
+        case .direct(let host, let user, let port):
+            endpointKind = .direct(host: host, user: user, port: port)
+        }
+        let command = SSHCommandBuilder.externalTerminalCommand(
+            endpoint: endpointKind,
+            identityFile: profile.identityFile,
+            remotePath: path
+        )
+        let source = """
+        tell application "Terminal"
+          activate
+          do script \(applescriptString(command))
+        end tell
+        """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", source]
+        try? process.run()
     }
 
     /// Opens Cursor IDE on a folder (IDE launcher — not Cursor Agent CLI).
@@ -362,6 +394,23 @@ enum WorkspaceActions {
     }
 
     static func executionContext(for entries: [FileEntry]) -> ExecutionContext {
+        if let first = entries.first, first.localURL == nil {
+            let folder: ItemRef
+            if entries.count == 1 {
+                folder = first.isBrowsable ? first.id : (first.id.parent ?? first.id)
+            } else {
+                let browsable = entries.filter(\.isBrowsable)
+                if browsable.count == 1, let only = browsable.first {
+                    folder = only.id
+                } else {
+                    folder = first.id.parent ?? first.id
+                }
+            }
+            return ExecutionContext(
+                workingDirectory: folder,
+                selection: entries.map(\.id)
+            )
+        }
         let directory = terminalDirectory(for: entries)
         return ExecutionContext(
             workingDirectory: LocalFileLocation.item(for: directory),

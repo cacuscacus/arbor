@@ -31,6 +31,10 @@ nonisolated private struct SSHHelperError: Decodable {
 
 nonisolated private struct EmptyResponse: Decodable {}
 
+nonisolated private struct TransferBytesResponse: Decodable {
+    let bytes: UInt64
+}
+
 nonisolated enum SSHTransportError: LocalizedError, Sendable {
     case helperUnavailable
     case hostKeyVerification(String)
@@ -164,6 +168,32 @@ actor SSHTransportConnection {
                 "recursive": recursive,
             ]
         )
+    }
+
+    func uploadFile(localPath: String, remotePath: String, permissions: UInt32?) throws -> UInt64 {
+        var params: [String: Any] = [
+            "local_path": localPath,
+            "remote_path": remotePath,
+        ]
+        if let permissions {
+            params["permissions"] = permissions
+        }
+        let response: TransferBytesResponse = try request(
+            method: "upload_file",
+            parameters: params
+        )
+        return response.bytes
+    }
+
+    func downloadFile(remotePath: String, localPath: String) throws -> UInt64 {
+        let response: TransferBytesResponse = try request(
+            method: "download_file",
+            parameters: [
+                "remote_path": remotePath,
+                "local_path": localPath,
+            ]
+        )
+        return response.bytes
     }
 
     func close() {

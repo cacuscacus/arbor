@@ -85,7 +85,7 @@ struct BreadcrumbBar: View {
                                 )
                         }
                         .onDrop(
-                            of: [.fileURL],
+                            of: [.fileURL, FileDragPayload.arborItemUTType],
                             delegate: crumbDropDelegate(crumb: crumb, index: index)
                         )
                     }

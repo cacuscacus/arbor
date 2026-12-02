@@ -14,4 +14,4 @@ futures-util = "0.3.34"
 openssh-sftp-client = "0.15.7"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-tokio = { workspace = true, features = ["io-std", "process", "rt-multi-thread", "macros", "io-util"] }
+tokio = { workspace = true, features = ["fs", "io-std", "process", "rt-multi-thread", "macros", "io-util"] }

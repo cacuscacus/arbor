@@ -31,6 +31,7 @@ let package = Package(
                 "SearchPreferencesStore.swift",
                 "FinderParityHelpers.swift",
                 "GitStatusParser.swift",
+                "SSHTransferAndTerminalHelpers.swift",
             ]
         ),
         .testTarget(
