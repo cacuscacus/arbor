@@ -33,6 +33,7 @@ let package = Package(
                 "GitStatusParser.swift",
                 "SSHTransferAndTerminalHelpers.swift",
                 "InspectorPreviewClassifier.swift",
+                "TabOrderHelpers.swift",
             ]
         ),
         .testTarget(

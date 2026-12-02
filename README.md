@@ -103,7 +103,7 @@ arbor/
 1. Finish SSH locations MVP: interactive auth, host-key rotation flow, remote delete ([Phase 6](docs/ROADMAP.md))
 2. Richer search: query language (`kind:`, `size>`, `modified:`), content search
 3. Ambient Git: status badges, diff vs HEAD
-4. Browser polish: tab reorder, Open in New Tab, vertical split
+4. Browser polish: vertical split, richer session fields
 
 See [docs/ROADMAP.md](docs/ROADMAP.md).
 

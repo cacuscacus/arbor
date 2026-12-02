@@ -11,6 +11,17 @@ in the same commit as each version bump — see [docs/RELEASES.md](docs/RELEASES
 
 ## [Unreleased]
 
+## [1.17.0] — 2026-12-02
+
+### Added
+
+- **Tab Polish (`TabOrderHelpers`, floating tab strip)**:
+  - **Drag-to-reorder tabs** inside the Finder-style floating pill island (drop a tab onto another to insert before it, or onto `+` to send it to the end)
+  - **Open in New Tab** from folder context menus in the browser listing and sidebar (Favorites, Volumes, SSH locations), plus **⌘-click / ⌘-Return / ⌘-double-click** on a folder
+  - **Drop a folder onto the tab bar** (or the single-tab `+`) to open it as a new tab — local directories and Arbor remote folder refs
+  - **Duplicate Tab** from the tab pill context menu (clones pane roots / split layout and selects the copy)
+- **Unit tests (`TabOrderHelpersTests`)**: 10 new XCTest cases covering reorder math, no-op self-drops, and tab-bar drop routing (136 Swift tests + 21 Rust tests total)
+
 ## [1.16.0] — 2026-12-02
 
 ### Added
@@ -422,7 +433,12 @@ Tahoe.
 - Homebrew cask install (`cacuscacus/arbor`)
 - GitHub Releases packaging (`Arbor-*-macos-arm64.zip`)
 
-[Unreleased]: https://github.com/cacuscacus/arbor/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/cacuscacus/arbor/compare/v1.17.0...HEAD
+[1.17.0]: https://github.com/cacuscacus/arbor/releases/tag/v1.17.0
+[1.16.0]: https://github.com/cacuscacus/arbor/releases/tag/v1.16.0
+[1.15.0]: https://github.com/cacuscacus/arbor/releases/tag/v1.15.0
+[1.14.0]: https://github.com/cacuscacus/arbor/releases/tag/v1.14.0
+[1.13.0]: https://github.com/cacuscacus/arbor/releases/tag/v1.13.0
 [1.8.0]: https://github.com/cacuscacus/arbor/releases/tag/v1.8.0
 [1.7.8]: https://github.com/cacuscacus/arbor/releases/tag/v1.7.8
 [1.7.7]: https://github.com/cacuscacus/arbor/releases/tag/v1.7.7

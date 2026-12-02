@@ -6,7 +6,7 @@ Priorities may shift. **macOS remains the reference implementation**; other OS p
 
 **Shipped through [v1.4.1](https://github.com/cacuscacus/arbor/releases/tag/v1.4.1):** Finder-class browse (windows, tabs, split, session restore, DnD, live folder refresh), embedded terminal, **agent runners** (Settings → Tools + Run Agent Here…), Help → Release History / Check for Updates, Homebrew + GitHub Releases.
 
-**Recommended next milestone:** Phase **4** quick diff / ambient Git, or browser polish (richer session fields, FS watchers, tab reorder), or deeper Phase **2a** terminal sessions.
+**Recommended next milestone:** vertical split, richer session persistence, FS watcher polish, Batch Rename, or Phase **6e** remote search.
 
 **Remote SSH (Phase 6):** feasibility analysis captured in [`docs/REMOTE-SSH.md`](REMOTE-SSH.md) — high product fit, high architecture risk; needs `FileProvider` / `ItemRef` before first remote pane. Not the immediate cut; track as the first hard remote provider once local FS is abstracted.
 
@@ -235,8 +235,8 @@ Largely shipped across [v1.1.0](https://github.com/cacuscacus/arbor/releases/tag
 
 - ✓ Tab bar with open / close; ⌘T new tab, ⌘W close tab (window when last tab); Finder-style floating pill island
 - ✓ Each tab owns its own navigation stack; selection and view mode preserved while switching (inactive browsers stay mounted)
-- ⬚ Drag-reorder tabs
-- ⬚ Drag folder onto tab bar / “Open in New Tab”
+- ✓ Drag-reorder tabs ([v1.17.0](https://github.com/cacuscacus/arbor/releases/tag/v1.17.0))
+- ✓ Drag folder onto tab bar / “Open in New Tab” (context menu, ⌘-click / ⌘-Return / ⌘-double-click) + **Duplicate Tab** ([v1.17.0](https://github.com/cacuscacus/arbor/releases/tag/v1.17.0))
 - ⬚ Optional: merge all windows into tabs / move tab to new window
 
 ### Split view
@@ -396,4 +396,4 @@ No Apple Developer Program / notarization. See [RELEASES.md](RELEASES.md).
      preview → Linux / Windows
 ```
 
-Polish backlog (can ship interleaved as minor releases): richer session fields, tab reorder, Open in New Tab, FS watchers depth/polish, vertical split, shell profile picker, more agent presets, manual Refresh (⌘R), Quick Look polish (space over hovered item, edit-while-previewing).
+Polish backlog (can ship interleaved as minor releases): richer session fields, FS watchers depth/polish, vertical split, shell profile picker, more agent presets, manual Refresh (⌘R), Quick Look polish (space over hovered item, edit-while-previewing).

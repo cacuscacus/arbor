@@ -9,6 +9,7 @@ struct FileBrowserView: View {
     var isVisible: Bool = true
     var isDedicatedSearchTab: Bool = false
     var onOpenInSplit: ((ItemRef) -> Void)? = nil
+    var onOpenInNewTab: ((ItemRef) -> Void)? = nil
     var onOpenSearchInTab: ((BrowserPane) -> Void)? = nil
 
     var body: some View {
@@ -22,6 +23,7 @@ struct FileBrowserView: View {
                     isVisible: isVisible,
                     isDedicatedSearchTab: isDedicatedSearchTab,
                     onOpenInSplit: onOpenInSplit,
+                    onOpenInNewTab: onOpenInNewTab,
                     onOpenSearchInTab: onOpenSearchInTab,
                     localPath: FileProviderRegistry.shared.intrinsicLocalURL(
                         for: pane.navigation.current
@@ -55,6 +57,8 @@ private struct LocalFileBrowserView: View {
     var isDedicatedSearchTab: Bool = false
     /// Opens a folder in the other split pane (creates a split if needed).
     var onOpenInSplit: ((ItemRef) -> Void)? = nil
+    /// Opens a folder in a new browser tab.
+    var onOpenInNewTab: ((ItemRef) -> Void)? = nil
     /// Promotes the active search into a dedicated Search Tab.
     var onOpenSearchInTab: ((BrowserPane) -> Void)? = nil
     let localPath: URL?
@@ -1027,6 +1031,12 @@ private struct LocalFileBrowserView: View {
         }
 
         if targets.count == 1, let only = targets.first, only.isBrowsable {
+            if let onOpenInNewTab {
+                Button("Open in New Tab") {
+                    commitContextSelection(anchor: anchor)
+                    onOpenInNewTab(only.id)
+                }
+            }
             Button("Open in New Window") {
                 commitContextSelection(anchor: anchor)
                 WindowLaunchCoordinator.openNewWindow(cloning: only.id)
@@ -1559,6 +1569,11 @@ private struct LocalFileBrowserView: View {
         guard !targets.isEmpty else { return }
 
         if targets.count == 1, let only = targets.first, only.isBrowsable {
+            // ⌘-click / ⌘-Return / ⌘-double-click → Open in New Tab (Finder-ish).
+            if NSEvent.modifierFlags.contains(.command), let onOpenInNewTab {
+                onOpenInNewTab(only.id)
+                return
+            }
             navigate(to: only.id)
             if isSearchActive {
                 clearSearch()

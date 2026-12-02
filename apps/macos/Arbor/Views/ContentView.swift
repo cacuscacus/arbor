@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Root layout: tab bar + sidebar + file browser (optional horizontal split per tab)
 /// and an optional embedded PTY terminal bound to the focused pane’s cwd.
@@ -19,6 +20,10 @@ struct ContentView: View {
     @State private var sshPrompt: SSHAskpassService.Prompt?
     @Bindable private var agentRun = AgentRunCoordinator.shared
     @State private var windowSort = WindowBrowserSortStore()
+    /// Tab currently being dragged for reorder within the floating strip.
+    @State private var draggingTabID: BrowserTab.ID?
+    /// True while a folder drag is hovering the tab strip (opens as new tabs on drop).
+    @State private var isTabBarFolderTargeted = false
 
     init(rootDirectory: URL? = nil) {
         if rootDirectory == nil, let snapshot = BrowserSessionStore.shared.dequeuePendingWindow() {
@@ -144,6 +149,9 @@ struct ContentView: View {
                     onOpenInSplit: { url in
                         tab.openInSplit(folder: url)
                     },
+                    onOpenInNewTab: { item in
+                        openInNewTab(item)
+                    },
                     onTransferFiles: { items, destination, operation in
                         await transferIntoFavorite(
                             items,
@@ -169,6 +177,9 @@ struct ContentView: View {
                         isActive: active,
                         onOpenSearchInTab: { sourcePane in
                             promoteSearchToTab(from: sourcePane)
+                        },
+                        onOpenInNewTab: { item in
+                            openInNewTab(item)
                         }
                     )
                     .opacity(active ? 1 : 0)
@@ -222,26 +233,104 @@ struct ContentView: View {
                     TabBarItem(
                         tab: tab,
                         isSelected: tab.id == selectedTabID,
+                        isFolderDropTargeted: isTabBarFolderTargeted && draggingTabID == nil,
                         onSelect: { selectedTabID = tab.id },
-                        onClose: { closeTab(id: tab.id) }
+                        onClose: { closeTab(id: tab.id) },
+                        onDuplicate: { duplicateTab(id: tab.id) },
+                        onDragProvider: {
+                            draggingTabID = tab.id
+                            return NSItemProvider(object: tab.id.uuidString as NSString)
+                        },
+                        dropDelegate: TabBarItemDropDelegate(
+                            tabID: tab.id,
+                            draggingTabID: Binding(
+                                get: { draggingTabID },
+                                set: { draggingTabID = $0 }
+                            ),
+                            isFolderTargeted: Binding(
+                                get: { isTabBarFolderTargeted },
+                                set: { isTabBarFolderTargeted = $0 }
+                            ),
+                            onReorder: { movingID in
+                                reorderTab(moving: movingID, before: tab.id)
+                            },
+                            onOpenFolders: { items in
+                                openFoldersInNewTabs(items)
+                            }
+                        )
                     )
                     .frame(maxWidth: .infinity)
                 }
 
                 newTabButton
+                    .onDrop(
+                        of: [.text, .fileURL, FileDragPayload.arborItemUTType],
+                        delegate: TabBarTrailingDropDelegate(
+                            draggingTabID: Binding(
+                                get: { draggingTabID },
+                                set: { draggingTabID = $0 }
+                            ),
+                            isFolderTargeted: Binding(
+                                get: { isTabBarFolderTargeted },
+                                set: { isTabBarFolderTargeted = $0 }
+                            ),
+                            onReorderToEnd: { movingID in
+                                reorderTab(moving: movingID, before: nil)
+                            },
+                            onOpenFolders: { items in
+                                openFoldersInNewTabs(items)
+                            }
+                        )
+                    )
             }
             .padding(.horizontal, 5)
             .padding(.vertical, 4)
             // Capsule → true horizontal pill (Finder tab strip), not a rounded rect.
             .glassEffect(.regular, in: Capsule(style: .continuous))
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        isTabBarFolderTargeted && draggingTabID == nil
+                            ? Color.accentColor.opacity(0.7)
+                            : Color.clear,
+                        lineWidth: 1.5
+                    )
+            }
             .padding(.horizontal, 10)
             .padding(.top, 4)
             .padding(.bottom, 2)
+            .animation(.snappy(duration: 0.15), value: isTabBarFolderTargeted)
         } else {
             HStack {
                 Spacer(minLength: 0)
                 newTabButton
                     .glassEffect(.regular, in: Circle())
+                    .overlay {
+                        Circle()
+                            .strokeBorder(
+                                isTabBarFolderTargeted
+                                    ? Color.accentColor.opacity(0.7)
+                                    : Color.clear,
+                                lineWidth: 1.5
+                            )
+                    }
+                    .onDrop(
+                        of: [.fileURL, FileDragPayload.arborItemUTType],
+                        delegate: TabBarTrailingDropDelegate(
+                            draggingTabID: Binding(
+                                get: { draggingTabID },
+                                set: { draggingTabID = $0 }
+                            ),
+                            isFolderTargeted: Binding(
+                                get: { isTabBarFolderTargeted },
+                                set: { isTabBarFolderTargeted = $0 }
+                            ),
+                            onReorderToEnd: { _ in },
+                            onOpenFolders: { items in
+                                openFoldersInNewTabs(items)
+                            }
+                        )
+                    )
             }
             .padding(.horizontal, 12)
             .padding(.top, 6)
@@ -286,9 +375,50 @@ struct ContentView: View {
     private func openNewTab() {
         let root = selectedTab?.navigation.current
             ?? LocalFileLocation.item(for: FileManager.default.homeDirectoryForCurrentUser)
-        let tab = BrowserTab(root: root)
+        openInNewTab(root)
+    }
+
+    /// Opens `folder` in a brand-new tab and selects it.
+    private func openInNewTab(_ folder: ItemRef) {
+        let tab = BrowserTab(root: folder)
         tabs.append(tab)
         selectedTabID = tab.id
+    }
+
+    /// Opens each browsable folder as its own tab (used by tab-bar drops).
+    private func openFoldersInNewTabs(_ folders: [ItemRef]) {
+        guard !folders.isEmpty else { return }
+        var lastID: BrowserTab.ID?
+        for folder in folders {
+            let tab = BrowserTab(root: folder)
+            tabs.append(tab)
+            lastID = tab.id
+        }
+        if let lastID {
+            selectedTabID = lastID
+        }
+    }
+
+    /// Clones pane roots / focus of `id` into a new tab inserted just after it.
+    private func duplicateTab(id: BrowserTab.ID) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let source = tabs[index]
+        let roots = source.panes.map(\.navigation.current)
+        let focusedIndex = source.panes.firstIndex(where: { $0.id == source.focusedPaneID }) ?? 0
+        let tab = BrowserTab(paneRoots: roots, focusedPaneIndex: focusedIndex)
+        tab.isDedicatedSearchTab = source.isDedicatedSearchTab
+        tabs.insert(tab, at: index + 1)
+        selectedTabID = tab.id
+    }
+
+    private func reorderTab(moving movingID: BrowserTab.ID, before beforeID: BrowserTab.ID?) {
+        let ids = tabs.map(\.id)
+        let next = TabOrderHelpers.reordered(ids, moving: movingID, before: beforeID)
+        guard next != ids else { return }
+        let byID = Dictionary(uniqueKeysWithValues: tabs.map { ($0.id, $0) })
+        withAnimation(.snappy(duration: 0.2)) {
+            tabs = next.compactMap { byID[$0] }
+        }
     }
 
     /// ⌘⇧F: Focus an existing empty dedicated Search Tab, or open a new Global Search Tab
@@ -485,6 +615,7 @@ private struct TabDetailView: View {
     var dragState: FileDragState
     var isActive: Bool
     var onOpenSearchInTab: ((BrowserPane) -> Void)? = nil
+    var onOpenInNewTab: ((ItemRef) -> Void)? = nil
 
     var body: some View {
         Group {
@@ -498,7 +629,8 @@ private struct TabDetailView: View {
                             dragState: dragState,
                             isActive: isActive && tab.focusedPaneID == pane.id,
                             isVisible: isActive,
-                            onOpenSearchInTab: onOpenSearchInTab
+                            onOpenSearchInTab: onOpenSearchInTab,
+                            onOpenInNewTab: onOpenInNewTab
                         )
                     }
                 }
@@ -510,7 +642,8 @@ private struct TabDetailView: View {
                     dragState: dragState,
                     isActive: isActive,
                     isVisible: isActive,
-                    onOpenSearchInTab: onOpenSearchInTab
+                    onOpenSearchInTab: onOpenSearchInTab,
+                    onOpenInNewTab: onOpenInNewTab
                 )
             }
         }
@@ -527,6 +660,7 @@ private struct PaneBrowserHost: View {
     /// Selected tab (true for both split panes when the tab is showing).
     var isVisible: Bool
     var onOpenSearchInTab: ((BrowserPane) -> Void)? = nil
+    var onOpenInNewTab: ((ItemRef) -> Void)? = nil
 
     var body: some View {
         FileBrowserView(
@@ -539,6 +673,7 @@ private struct PaneBrowserHost: View {
             onOpenInSplit: { url in
                 tab.openInSplit(folder: url)
             },
+            onOpenInNewTab: onOpenInNewTab,
             onOpenSearchInTab: onOpenSearchInTab
         )
         .simultaneousGesture(
@@ -731,8 +866,12 @@ private struct SplitFolderTitleLabel: View {
 private struct TabBarItem: View {
     @Bindable var tab: BrowserTab
     var isSelected: Bool
+    var isFolderDropTargeted: Bool
     var onSelect: () -> Void
     var onClose: () -> Void
+    var onDuplicate: () -> Void
+    var onDragProvider: () -> NSItemProvider
+    var dropDelegate: TabBarItemDropDelegate
 
     @State private var isHovering = false
 
@@ -800,18 +939,223 @@ private struct TabBarItem: View {
         .padding(.vertical, 5)
         .background {
             Capsule(style: .continuous)
-                .fill(isSelected ? Color.primary.opacity(0.14) : (isHovering ? Color.primary.opacity(0.07) : .clear))
+                .fill(
+                    isFolderDropTargeted
+                        ? Color.accentColor.opacity(0.16)
+                        : (isSelected ? Color.primary.opacity(0.14) : (isHovering ? Color.primary.opacity(0.07) : .clear))
+                )
         }
         .contentShape(Capsule(style: .continuous))
         .onTapGesture(perform: onSelect)
         .onHover { isHovering = $0 }
         .help(tab.title)
+        .contextMenu {
+            Button("Duplicate Tab", action: onDuplicate)
+            Divider()
+            Button("Close Tab", role: .destructive, action: onClose)
+        }
+        .onDrag(onDragProvider, preview: {
+            Text(tab.title)
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.regularMaterial, in: Capsule(style: .continuous))
+        })
+        .onDrop(
+            of: [.text, .fileURL, FileDragPayload.arborItemUTType],
+            delegate: dropDelegate
+        )
         .animation(.snappy(duration: 0.15), value: isSelected)
         .animation(.snappy(duration: 0.12), value: isHovering)
         .animation(.snappy(duration: 0.15), value: tab.focusedPaneID)
     }
 }
 
+// MARK: - Tab bar drop delegates
+
+/// Drop onto a tab pill: reorder another tab before this one, or open folders as new tabs.
+private struct TabBarItemDropDelegate: DropDelegate {
+    let tabID: BrowserTab.ID
+    var draggingTabID: Binding<BrowserTab.ID?>
+    var isFolderTargeted: Binding<Bool>
+    let onReorder: (BrowserTab.ID) -> Void
+    let onOpenFolders: ([ItemRef]) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        if draggingTabID.wrappedValue != nil { return true }
+        return info.hasItemsConforming(to: [.fileURL, FileDragPayload.arborItemUTType])
+    }
+
+    func dropEntered(info: DropInfo) {
+        let decision = TabBarDropRouting.decision(
+            isDraggingTab: draggingTabID.wrappedValue != nil,
+            carriesFolder: info.hasItemsConforming(to: [.fileURL, FileDragPayload.arborItemUTType])
+        )
+        isFolderTargeted.wrappedValue = decision == .openFoldersInNewTabs
+    }
+
+    func dropExited(info: DropInfo) {
+        isFolderTargeted.wrappedValue = false
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        let decision = TabBarDropRouting.decision(
+            isDraggingTab: draggingTabID.wrappedValue != nil,
+            carriesFolder: info.hasItemsConforming(to: [.fileURL, FileDragPayload.arborItemUTType])
+        )
+        isFolderTargeted.wrappedValue = decision == .openFoldersInNewTabs
+        switch decision {
+        case .reorderTabs:
+            return DropProposal(operation: .move)
+        case .openFoldersInNewTabs:
+            return DropProposal(operation: .copy)
+        case .ignore:
+            return DropProposal(operation: .forbidden)
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        isFolderTargeted.wrappedValue = false
+        let decision = TabBarDropRouting.decision(
+            isDraggingTab: draggingTabID.wrappedValue != nil,
+            carriesFolder: info.hasItemsConforming(to: [.fileURL, FileDragPayload.arborItemUTType])
+        )
+        switch decision {
+        case .openFoldersInNewTabs:
+            draggingTabID.wrappedValue = nil
+            TabBarFolderDropLoader.loadFolders(from: info) { folders in
+                onOpenFolders(folders)
+            }
+            return true
+        case .reorderTabs:
+            if let moving = draggingTabID.wrappedValue {
+                draggingTabID.wrappedValue = nil
+                if moving != tabID {
+                    onReorder(moving)
+                }
+                return true
+            }
+            return false
+        case .ignore:
+            draggingTabID.wrappedValue = nil
+            return false
+        }
+    }
+}
+
+/// Drop on the trailing `+` (or single-tab chrome): append a dragged tab, or open folders.
+private struct TabBarTrailingDropDelegate: DropDelegate {
+    var draggingTabID: Binding<BrowserTab.ID?>
+    var isFolderTargeted: Binding<Bool>
+    let onReorderToEnd: (BrowserTab.ID) -> Void
+    let onOpenFolders: ([ItemRef]) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        if draggingTabID.wrappedValue != nil { return true }
+        return info.hasItemsConforming(to: [.fileURL, FileDragPayload.arborItemUTType])
+    }
+
+    func dropEntered(info: DropInfo) {
+        let decision = TabBarDropRouting.decision(
+            isDraggingTab: draggingTabID.wrappedValue != nil,
+            carriesFolder: info.hasItemsConforming(to: [.fileURL, FileDragPayload.arborItemUTType])
+        )
+        isFolderTargeted.wrappedValue = decision == .openFoldersInNewTabs
+    }
+
+    func dropExited(info: DropInfo) {
+        isFolderTargeted.wrappedValue = false
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        let decision = TabBarDropRouting.decision(
+            isDraggingTab: draggingTabID.wrappedValue != nil,
+            carriesFolder: info.hasItemsConforming(to: [.fileURL, FileDragPayload.arborItemUTType])
+        )
+        isFolderTargeted.wrappedValue = decision == .openFoldersInNewTabs
+        switch decision {
+        case .reorderTabs:
+            return DropProposal(operation: .move)
+        case .openFoldersInNewTabs:
+            return DropProposal(operation: .copy)
+        case .ignore:
+            return DropProposal(operation: .forbidden)
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        isFolderTargeted.wrappedValue = false
+        let decision = TabBarDropRouting.decision(
+            isDraggingTab: draggingTabID.wrappedValue != nil,
+            carriesFolder: info.hasItemsConforming(to: [.fileURL, FileDragPayload.arborItemUTType])
+        )
+        switch decision {
+        case .openFoldersInNewTabs:
+            draggingTabID.wrappedValue = nil
+            TabBarFolderDropLoader.loadFolders(from: info) { folders in
+                onOpenFolders(folders)
+            }
+            return true
+        case .reorderTabs:
+            if let moving = draggingTabID.wrappedValue {
+                draggingTabID.wrappedValue = nil
+                onReorderToEnd(moving)
+                return true
+            }
+            return false
+        case .ignore:
+            draggingTabID.wrappedValue = nil
+            return false
+        }
+    }
+}
+
+/// Loads dropped local directories + Arbor item refs for “open as new tabs”.
+private enum TabBarFolderDropLoader {
+    static func loadFolders(from info: DropInfo, completion: @escaping ([ItemRef]) -> Void) {
+        let arborProviders = info.itemProviders(for: [FileDragPayload.arborItemUTType])
+        let fileProviders = info.itemProviders(for: [.fileURL])
+        guard !arborProviders.isEmpty || !fileProviders.isEmpty else {
+            completion([])
+            return
+        }
+
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var loaded: [ItemRef] = []
+
+        for provider in arborProviders {
+            group.enter()
+            provider.loadDataRepresentation(forTypeIdentifier: ArborDragItemRecord.typeIdentifier) { data, _ in
+                defer { group.leave() }
+                guard let data, let record = ArborDragItemRecord.decode(data) else { return }
+                let ref = ItemRef(volumeID: VolumeID(rawValue: record.volumeID), path: record.path)
+                lock.lock()
+                loaded.append(ref)
+                lock.unlock()
+            }
+        }
+
+        for provider in fileProviders {
+            group.enter()
+            provider.loadObject(ofClass: NSURL.self) { object, _ in
+                defer { group.leave() }
+                guard let url = object as? URL else { return }
+                var isDirectory: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+                      isDirectory.boolValue
+                else { return }
+                lock.lock()
+                loaded.append(LocalFileLocation.item(for: url))
+                lock.unlock()
+            }
+        }
+
+        group.notify(queue: .main) {
+            completion(loaded)
+        }
+    }
+}
 
 #Preview {
     ContentView(rootDirectory: FileManager.default.homeDirectoryForCurrentUser)

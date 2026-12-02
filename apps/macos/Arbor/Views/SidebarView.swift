@@ -11,6 +11,7 @@ struct SidebarView: View {
     @Bindable var favorites: SidebarFavoritesStore
     var dragState: FileDragState
     var onOpenInSplit: ((ItemRef) -> Void)? = nil
+    var onOpenInNewTab: ((ItemRef) -> Void)? = nil
     /// Moves/copies dropped files into a favorite folder. Returns an error
     /// message when part of the transfer failed.
     var onTransferFiles: (([ItemRef], ItemRef, FileTransferOperation) async -> String?)?
@@ -332,6 +333,11 @@ struct SidebarView: View {
             )
         )
         .contextMenu {
+            if let onOpenInNewTab {
+                Button("Open in New Tab") {
+                    onOpenInNewTab(profile.root)
+                }
+            }
             Button("Open in New Window") {
                 WindowLaunchCoordinator.openNewWindow(cloning: profile.root)
             }
@@ -396,6 +402,11 @@ struct SidebarView: View {
             delegate: makeFavoriteDropDelegate(item: item, insertIndex: dropIndex)
         )
         .contextMenu {
+            if let onOpenInNewTab {
+                Button("Open in New Tab") {
+                    onOpenInNewTab(item.itemRef)
+                }
+            }
             Button("Open in New Window") {
                 WindowLaunchCoordinator.openNewWindow(cloning: item.itemRef)
             }
@@ -489,6 +500,11 @@ struct SidebarView: View {
         }
         .help(volumeHelp(volume))
         .contextMenu {
+            if let onOpenInNewTab {
+                Button("Open in New Tab") {
+                    onOpenInNewTab(volume.itemRef)
+                }
+            }
             Button("Open in New Window") {
                 WindowLaunchCoordinator.openNewWindow(cloning: volume.itemRef)
             }
