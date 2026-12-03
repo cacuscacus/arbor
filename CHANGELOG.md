@@ -11,6 +11,16 @@ in the same commit as each version bump — see [docs/RELEASES.md](docs/RELEASES
 
 ## [Unreleased]
 
+## [1.17.1] — 2026-12-02
+
+### Fixed
+
+- **Tab drag-reorder & drop-folder-on-tab-bar**: `.onTapGesture` on tab pills was swallowing mouse-down and blocking SwiftUI `.onDrag`; pills now use the sidebar `Button` + `.onDrag` pattern with an in-process `cacus.arbor.tab-id` payload, and the whole floating tab island accepts folder drops (not only the `+` control)
+
+### Added
+
+- **Copy Folder Path** in the empty-space listing context menu (right-click the folder background, not an icon) — copies the current folder’s path
+
 ## [1.17.0] — 2026-12-02
 
 ### Added
@@ -433,7 +443,8 @@ Tahoe.
 - Homebrew cask install (`cacuscacus/arbor`)
 - GitHub Releases packaging (`Arbor-*-macos-arm64.zip`)
 
-[Unreleased]: https://github.com/cacuscacus/arbor/compare/v1.17.0...HEAD
+[Unreleased]: https://github.com/cacuscacus/arbor/compare/v1.17.1...HEAD
+[1.17.1]: https://github.com/cacuscacus/arbor/releases/tag/v1.17.1
 [1.17.0]: https://github.com/cacuscacus/arbor/releases/tag/v1.17.0
 [1.16.0]: https://github.com/cacuscacus/arbor/releases/tag/v1.16.0
 [1.15.0]: https://github.com/cacuscacus/arbor/releases/tag/v1.15.0

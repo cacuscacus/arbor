@@ -981,6 +981,10 @@ private struct LocalFileBrowserView: View {
                 }
                 Divider()
             }
+            Button("Copy Folder Path") {
+                WorkspaceActions.copyPaths([navigation.current])
+            }
+            Divider()
             let context = ExecutionContext(workingDirectory: navigation.current)
             if context.supportsTerminal {
                 Button(context.supportsLocalExecution ? "Open Terminal Here" : "Open SSH Terminal Here") {

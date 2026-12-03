@@ -48,30 +48,30 @@ final class TabOrderHelpersTests: XCTestCase {
 }
 
 final class TabBarDropRoutingTests: XCTestCase {
-    func testFolderPayloadWinsOverStaleTabDrag() {
+    func testFilePayloadWinsOverTabDrag() {
         XCTAssertEqual(
-            TabBarDropRouting.decision(isDraggingTab: true, carriesFolder: true),
+            TabBarDropRouting.decision(carriesTabID: true, carriesFilePayload: true),
             .openFoldersInNewTabs
         )
     }
 
-    func testTabDragWithoutFoldersReorders() {
+    func testTabDragWithoutFilesReorders() {
         XCTAssertEqual(
-            TabBarDropRouting.decision(isDraggingTab: true, carriesFolder: false),
+            TabBarDropRouting.decision(carriesTabID: true, carriesFilePayload: false),
             .reorderTabs
         )
     }
 
     func testFolderDropOpensNewTabs() {
         XCTAssertEqual(
-            TabBarDropRouting.decision(isDraggingTab: false, carriesFolder: true),
+            TabBarDropRouting.decision(carriesTabID: false, carriesFilePayload: true),
             .openFoldersInNewTabs
         )
     }
 
     func testNonFolderDropIsIgnored() {
         XCTAssertEqual(
-            TabBarDropRouting.decision(isDraggingTab: false, carriesFolder: false),
+            TabBarDropRouting.decision(carriesTabID: false, carriesFilePayload: false),
             .ignore
         )
     }

@@ -1,4 +1,27 @@
+import AppKit
 import Foundation
+import UniformTypeIdentifiers
+
+/// In-process drag payload for floating tab pills (reorder).
+nonisolated enum TabDragPayload {
+    static let typeIdentifier = "cacus.arbor.tab-id"
+    static let utType = UTType(exportedAs: typeIdentifier, conformingTo: .data)
+
+    static func provider(for id: UUID) -> NSItemProvider {
+        let provider = NSItemProvider()
+        let payload = id.uuidString
+        provider.registerDataRepresentation(
+            forTypeIdentifier: typeIdentifier,
+            visibility: .ownProcess
+        ) { completion in
+            completion(Data(payload.utf8), nil)
+            return nil
+        }
+        // Also offer plain text so older drop targets / debugging still see a UUID.
+        provider.registerObject(payload as NSString, visibility: .ownProcess)
+        return provider
+    }
+}
 
 /// What a drop on the floating tab strip should do.
 nonisolated enum TabBarDropDecision: Equatable, Sendable {
@@ -10,13 +33,12 @@ nonisolated enum TabBarDropDecision: Equatable, Sendable {
     case ignore
 }
 
-/// Routing rule for the tab strip: folder URLs / Arbor folder refs → new tabs
-/// (wins over a stale in-process tab-drag flag); otherwise a live tab drag
-/// reorders; anything else → ignore.
+/// Routing rule for the tab strip: file / Arbor-item payloads → new tabs;
+/// in-process tab-id payloads (or a live drag flag) → reorder; else ignore.
 nonisolated enum TabBarDropRouting {
-    static func decision(isDraggingTab: Bool, carriesFolder: Bool) -> TabBarDropDecision {
-        if carriesFolder { return .openFoldersInNewTabs }
-        if isDraggingTab { return .reorderTabs }
+    static func decision(carriesTabID: Bool, carriesFilePayload: Bool) -> TabBarDropDecision {
+        if carriesFilePayload { return .openFoldersInNewTabs }
+        if carriesTabID { return .reorderTabs }
         return .ignore
     }
 }
